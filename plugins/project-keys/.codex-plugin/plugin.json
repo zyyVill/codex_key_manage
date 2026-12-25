@@ -1,0 +1,27 @@
+{
+  "name": "project-keys",
+  "version": "1.6.0",
+  "description": "在 macOS 上按项目管理 Codex 的 API Key、模型和网络路径，支持本机和 SSH 服务器。",
+  "author": {"name": "zyyVill", "url": "https://github.com/zyyVill"},
+  "license": "Private",
+  "homepage": "https://github.com/zyyVill/codex_key_manage",
+  "skills": "./skills/",
+  "onboardingSkill": "./skills/project-keys/SKILL.md",
+  "requires_local_executor": true,
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "项目 Key 管理",
+    "shortDescription": "为本机和服务器项目分别配置 Key、模型与网络",
+    "longDescription": "在 Mac 独立窗口中管理项目连接。未覆盖的字段沿用所在主机的默认配置。支持模型列表、流式验证、分步诊断和按主机初始化。首次打开会在本机编译管理器，需要 Python 3.11+ 和 Xcode 命令行工具。请只在管理窗口中输入 Key。",
+    "developerName": "zyyVill",
+    "category": "Developer Tools",
+    "capabilities": ["Interactive", "Read"],
+    "brandColor": "#282828",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/logo.png",
+    "websiteURL": "https://github.com/zyyVill/codex_key_manage",
+    "supportURL": "https://github.com/zyyVill/codex_key_manage/issues",
+    "defaultPrompt": ["打开项目 Key 管理窗口", "查看项目连接状态", "列出使用独立配置的本机项目"],
+    "screenshots": ["./assets/projects.png", "./assets/setup.png"]
+  }
+}

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'">
+<title>Codex Project Keys</title><link rel="stylesheet" href="style.css"></head>
+<body><aside>
+  <div class="brand"><span class="logo">⌘</span><div>Project Keys<small>Codex 连接管理</small></div><button type="button" id="initialize" class="init-launcher" title="初始化环境" aria-label="初始化环境" aria-haspopup="dialog" aria-controls="init-dialog">
+    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="1.75" y="2.75" width="16.5" height="11.5" rx="2.25"/>
+      <path d="M7 8.5l2 2 4-4" stroke-width="1.8"/>
+      <path d="M10 14.25v3M6.75 17.25h6.5"/>
+    </svg>
+  </button></div>
+  <div class="search-wrap"><span>⌕</span><input id="search" aria-label="搜索项目" placeholder="搜索项目或路径"><kbd>⌘ K</kbd></div>
+  <div class="filters" role="group" aria-label="按位置筛选"><button data-filter="all" class="selected">全部</button><button data-filter="local">本机</button><button data-filter="remote">服务器</button></div>
+  <div class="list-title"><span>项目 <b id="project-count">—</b></span><button id="refresh" title="刷新项目列表" aria-label="刷新项目列表">↻</button></div>
+  <nav id="projects" aria-label="Codex 项目"><div class="loading">正在读取 Codex 项目…</div></nav>
+  <footer><span class="live small"></span><span id="sync-label">连接本机 Codex 配置</span><span class="version">v1.6</span></footer>
+</aside>
+<main>
+  <header><div class="header-copy"><div class="eyebrow">连接设置</div><div class="header-note">按项目管理模型、凭据和链路</div></div><div class="header-tools"><span id="location" class="location">本机配置</span></div></header>
+  <section id="audit" class="audit" hidden>
+    <details><summary id="audit-title"></summary>
+      <p>这些本机配置未匹配到当前 Codex 项目。请核对项目路径和磁盘挂载状态，程序会保留已有配置和凭据。</p>
+      <ul id="audit-list"></ul>
+    </details>
+  </section>
+  <section id="empty" class="empty" hidden><span>⌘</span><h1>选择一个项目</h1><p>为每个项目分配自己的连接方式。</p></section>
+  <section id="editor">
+    <div class="heading"><div><h1 id="project-name">项目连接</h1><p id="project-path" class="path">正在读取项目列表</p></div><span id="mode" class="mode">默认配置</span></div>
+    <div class="intro">项目可以独立使用 Key 和接口地址。留空的选项沿用该主机的默认配置。</div>
+    <p id="shared-host" class="shared-host" hidden>同一 SSH 账号下的 Mac 共用项目配置和凭据。反向代理端口仅在服务器本机监听，其他本机进程也可能使用。需要隔离时，请使用独立账号并限制端口访问。</p>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="remote-loading" class="remote-status" hidden><span class="spinner"></span><span>正在读取服务器上的项目配置…</span></div>
+    <form id="form" autocomplete="off">
+      <div class="card">
+        <div class="card-head"><span class="card-icon">↗</span><div><h2>API 连接</h2><p id="scope-description">只应用于当前项目，其他项目继续使用自己的配置。</p></div></div>
+        <div class="field"><label for="model">项目模型 <span>可选</span></label><div class="model-controls"><input id="model" type="text" placeholder="留空，使用默认模型" spellcheck="false" autocomplete="off" aria-describedby="model-hint"><button id="model-refresh" type="button" class="secondary" title="从当前中转站读取模型列表">读取模型</button></div><div id="model-picker" class="model-picker" hidden><select id="model-select" aria-label="从中转站选择模型"></select></div><p id="model-hint" class="hint">读取成功后显示模型下拉框，也可以继续手动输入自定义模型。</p></div>
+        <div class="field"><label for="base-url">Base URL <span>可选</span></label><input id="base-url" type="url" placeholder="留空，使用默认接口地址" spellcheck="false"><p id="base-hint" class="hint">默认地址会从 Codex 配置中读取。</p></div>
+        <div class="field"><label for="api-key">API Key <span>可选</span></label><div class="key-input"><input id="api-key" type="password" placeholder="留空，使用默认 Key" spellcheck="false" autocomplete="new-password"><button id="key-visibility" type="button" aria-label="显示输入的 Key">显示</button></div><div class="key-note"><p id="key-hint" class="hint">Key 不会显示在项目列表中。</p><button id="toggle-key" type="button" class="text-button" hidden>临时使用默认 Key</button><button id="clear-key" type="button" class="text-button" hidden>移除独立 Key</button></div></div>
+        <div class="route-row">
+          <div class="route-field"><label for="network">网络路径</label><select id="network"><option value="auto">跟随服务配置</option><option value="direct">直连中转站</option><option value="proxy7897">本机代理 · 7897</option></select></div>
+          <div class="route-field"><label>验证模型</label><span id="test-model"></span></div>
+          <div class="route-actions"><button type="button" id="test" class="secondary">测试连接</button><button type="button" id="diagnose" class="secondary" title="包含一次模型流式验证，可能产生少量费用">链路诊断</button><button type="button" id="repair" class="secondary" hidden>自动修复链路</button></div>
+        </div>
+        <div id="diagnostic" class="diagnostic" hidden aria-live="polite"></div>
+        <div class="effective"><span id="effective-icon">↳</span><span id="effective-text">两项都留空时，项目使用 Codex 默认配置。</span></div>
+      </div>
+      <div class="defaults"><div class="defaults-label"><span>◈</span><span id="defaults-caption">当前默认配置</span><span id="default-source">本机</span></div><dl><div><dt>模型</dt><dd id="default-model">—</dd></div><div><dt>接口地址</dt><dd id="default-url">—</dd></div><div><dt>Provider</dt><dd id="default-provider">—</dd></div></dl></div>
+      <div class="actions"><button type="button" id="reset" class="secondary">清除项目设置</button><span id="dirty-label"></span><button type="submit" id="save" class="primary" title="保存前将调用模型验证，可能产生少量费用">验证并保存</button></div>
+      <div class="after-save"><span>ⓘ</span><p>测试和保存各发起一次简短模型调用，可能产生少量费用。验证失败时保留原连接。</p></div>
+      <div id="storage-note" class="storage-note">Key 保存在 macOS 钥匙串。</div>
+    </form>
+  </section>
+</main>
+<dialog id="init-dialog" aria-labelledby="init-title" aria-describedby="init-description">
+  <div class="init-head">
+    <h2 id="init-title">初始化环境</h2>
+    <button type="button" id="init-close" class="init-close" aria-label="关闭弹窗">×</button>
+  </div>
+  <div class="init-body">
+    <p id="init-description">同一主机只需初始化一次，各项目保留自己的连接设置。</p>
+    <label for="init-host">选择主机</label>
+    <select id="init-host" autofocus></select>
+    <label id="init-tunnel-row" hidden><input type="checkbox" id="init-tunnel">同时建立通往本机代理的 SSH 隧道（7897）</label>
+    <p id="init-scope"></p>
+    <div id="init-status" role="status" aria-live="polite" hidden></div>
+    <div id="initialization-result" class="diagnostic" hidden></div>
+  </div>
+  <div class="init-actions">
+    <button type="button" class="secondary" id="init-cancel">取消</button>
+    <button type="button" class="primary" id="init-run">开始初始化</button>
+  </div>
+</dialog>
+<script src="app.js"></script></body></html>

@@ -1,0 +1,203 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+class Element {
+  constructor() { this.value = ''; this.hidden = false; this.children = []; this.events = {}; this.dataset = {}; this.type = 'text'; this.classList = { toggle() {} }; }
+  addEventListener(name, fn) { this.events[name] = fn; }
+  append(...items) { this.children.push(...items); }
+  replaceChildren(...items) { this.children = items; }
+  setAttribute() {}
+  focus() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; this.events.close?.(); }
+}
+const elements = new Map(); const el = name => { if (!elements.has(name)) elements.set(name, new Element()); return elements.get(name); };
+const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
+for (const m of html.matchAll(/id="([^"]+)"/g)) el(m[1]);
+const base = { loaded: true, exists: true, has_key: false, base_url: '', managed: false, config_hash: '0', default_base_url: 'https://example.test/v1', effective_base_url: 'https://example.test/v1', default_provider: 'custom', enabled: false, model: 'test-model' };
+const state = { first_setup: true, host_initialization: true, projects: [
+  { id: 'project-a', name: 'Project A', remote: false, host_name: '本机', path: '/tmp/a', config: structuredClone(base) },
+], default: { base_url: 'https://example.test/v1', provider: 'custom' } };
+const requests = [];
+const webMode = process.argv.includes('--web');
+let context;
+const preferences = new Map();
+const sandbox = {
+  localStorage: { getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value) },
+  document: { getElementById: name => el(name), querySelector: name => el(name), querySelectorAll: () => [], createElement: () => new Element(), addEventListener() {} },
+  window: {}, console, URL, setTimeout, clearTimeout, setInterval() {}, confirm: () => true,
+};
+context = vm.createContext(sandbox);
+function respond(payload) {
+  requests.push(payload);
+  let result;
+  if (payload.action === 'snapshot') result = structuredClone(state);
+  else {
+    const p = state.projects.find(p => p.id === payload.id);
+    if (payload.action === 'test') return { verified_model: p.config.model };
+    if (payload.action === 'models') return { models: ['gpt-6.2-astra', 'gpt-6.3-astra'] };
+    if (payload.action === 'initialize') return { ok: true, stages: [
+      { id: 'proxy', status: 'passed', label: '代理端口', detail: '127.0.0.1:7897 可连接' },
+      { id: 'codex', status: 'passed', label: 'Codex 配置', detail: '配置数据库可读取' },
+      { id: 'gateway', status: 'passed', label: '项目网关', detail: '已创建并启动' },
+    ] };
+    if (payload.action === 'diagnose') return { ok: false, stages: [{ id: 'gateway', status: 'failed', label: '项目网关', detail: '网关未响应' }] };
+    if (payload.action === 'repair') return { ok: true, steps: [{ status: 'passed', label: '重启网关', detail: '已完成' }], diagnostic: { ok: true, stages: [{ status: 'passed', label: '项目网关', detail: '已恢复' }] } };
+    if (payload.action === 'save') {
+      p.config = { ...p.config, verified_model: p.config.model, network: payload.network,
+        key_paused: payload.key_action === 'pause' || (payload.key_action === 'keep' && p.config.key_paused),
+        has_key: ['replace','resume'].includes(payload.key_action) || (payload.key_action === 'keep' && p.config.has_key),
+        base_url: payload.base_url, managed: !!payload.key || !!payload.base_url, config_hash: String(Number(p.config.config_hash) + 1), enabled: true };
+    }
+    if (payload.action === 'reset') p.config = structuredClone(base);
+    result = structuredClone(p.config);
+  }
+  return result;
+}
+sandbox.window.CPK_TEST_RPC = ({ requestId, payload }) => {
+  const result = respond(payload);
+  queueMicrotask(() => sandbox.window.receiveNative({ requestId, ok: true, result }));
+};
+if (webMode) {
+  const saved = new Map();
+  sandbox.location = { protocol: 'http:', hostname: '127.0.0.1', hash: '#dummy-page-token', pathname: '/' };
+  sandbox.history = { replaceState(_state, _title, path) { assert.equal(path, '/'); sandbox.location.hash = ''; } };
+  sandbox.sessionStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  sandbox.AbortSignal = AbortSignal;
+  sandbox.fetch = async (url, options) => {
+    assert.equal(url, '/api'); assert.equal(options.method, 'POST');
+    assert.equal(options.headers.Authorization, 'Bearer dummy-page-token');
+    assert.equal(options.credentials, 'omit'); assert.equal(options.cache, 'no-store');
+    return { json: async () => ({ ok: true, result: respond(JSON.parse(options.body)) }) };
+  };
+  sandbox.window.CPK_TEST_RPC = () => { throw new Error('Embedded page must use its authenticated HTTP bridge'); };
+}
+vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
+const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+(async () => {
+  await tick();
+  assert.equal(el('init-dialog').open, true);
+  assert.equal(el('init-title').textContent, '欢迎使用 Project Keys');
+  assert.equal(el('init-cancel').textContent, '稍后设置');
+  assert.equal(requests.some(r => r.action !== 'snapshot'), false);
+  el('init-cancel').events.click();
+  await vm.runInContext('setupOffered = false; refresh()', context);
+  assert.equal(el('init-dialog').open, false, 'dismissal persists on next launch');
+  state.first_setup = false;
+  assert.equal(el('project-name').textContent, 'Project A');
+  assert.equal(el('project-count').textContent, '1');
+  assert.equal(el('model-picker').hidden, true, 'model picker starts hidden');
+  assert.equal(el('repair').hidden, true, 'repair starts hidden');
+  assert.equal(el('initialization-result').hidden, true, 'initialization result starts hidden');
+  if (webMode) assert.equal(sandbox.location.hash, '', 'page token must leave the address bar after loading');
+  await el('initialize').events.click();
+  assert.equal(el('init-dialog').open, true);
+  assert.ok(html.indexOf('id="initialize"') < html.indexOf('</aside>'));
+  assert.ok(html.indexOf('id="initialization-result"') > html.indexOf('<dialog'));
+  assert.equal(requests.some(r => r.action === 'initialize'), false, 'opening the dialog is read-only');
+  const run = el('init-run').events.click();
+  assert.equal(el('init-host').disabled, true);
+  await el('init-run').events.click();
+  await run;
+  assert.equal(requests.filter(r => r.action === 'initialize').length, 1);
+  const initRequest = requests.find(request => request.action === 'initialize');
+  assert.ok(initRequest, 'initialization request is sent');
+  assert.equal(Object.keys(initRequest).length, 1, 'initialization must not receive credentials');
+  assert.equal(el('initialization-result').hidden, false, 'initialization stages appear after the check');
+  assert.equal(el('init-status').textContent, '初始化完成');
+  assert.equal(el('notice').textContent, '');
+  el('init-close').events.click();
+  assert.equal(el('init-dialog').open, false);
+  await el('model-refresh').events.click();
+  assert.equal(requests.at(-1).action, 'models');
+  assert.equal(el('model-select').children.length, 3, 'model picker includes a placeholder and model choices');
+  assert.equal(el('model-picker').hidden, false, 'model picker appears after reading models');
+  await vm.runInContext('refresh()', context);
+  assert.equal(el('model-picker').hidden, false, 'polling preserves model results');
+  assert.equal(el('audit').hidden, true);
+  state.orphaned_projects = [{ name: '旧项目', path: '/tmp/old', key_paused: true }];
+  await vm.runInContext('refresh()', context);
+  assert.equal(el('audit').hidden, false);
+  assert.match(el('audit-list').children[0].textContent, /旧项目 · 独立 Key 已暂停/);
+  el('model-select').value = 'gpt-6.3-astra'; el('model-select').events.change();
+  assert.equal(el('model').value, 'gpt-6.3-astra');
+  // Manual entry remains supported alongside the visible picker.
+  el('model').value = 'custom-model'; el('model').events.input();
+  assert.equal(el('model').value, 'custom-model');
+  assert.equal(el('model-select').value, '', 'manual input clears an obsolete selection');
+  assert.equal(el('model-picker').hidden, false);
+  el('model').value = 'gpt-6.3-astra'; el('model').events.input();
+  el('base-url').value = 'https://draft.test/v1'; el('base-url').events.input();
+  assert.equal(el('model-picker').hidden, true, 'URL change invalidates catalogue');
+  await el('diagnose').events.click();
+  assert.equal(requests.at(-1).action, 'diagnose');
+  assert.equal(el('repair').hidden, false, 'repair appears after failed diagnosis');
+  await el('repair').events.click();
+  assert.equal(requests.at(-1).action, 'repair');
+  assert.equal(el('repair').hidden, true, 'repair hides after successful repair');
+  await vm.runInContext('refresh()', context);
+  assert.equal(el('base-url').value, 'https://draft.test/v1', 'refresh must retain unsaved edits');
+  await el('form').events.submit({ preventDefault() {} });
+  assert.equal(requests.at(-1).key_action, 'default');
+  assert.equal(requests.at(-1).model, 'gpt-6.3-astra');
+  assert.equal(requests.at(-1).base_url, 'https://draft.test/v1');
+  el('api-key').value = 'fake-project'; el('api-key').events.input();
+  await el('form').events.submit({ preventDefault() {} });
+  assert.equal(el('api-key').value, '', 'saved secrets must not remain in form fields');
+  await el('form').events.submit({ preventDefault() {} });
+  assert.equal(requests.at(-1).key_action, 'keep', 'untouched saved key must be retained');
+  el('api-key').value = 'draft'; el('api-key').events.input();
+  el('api-key').value = ''; el('api-key').events.input();
+  await el('test').events.click();
+  assert.equal(requests.at(-1).action, 'test');
+  assert.equal(requests.at(-1).key_action, 'keep', 'erasing a draft must not delete a saved key');
+  el('network').value = 'proxy7897'; el('network').events.input();
+  el('toggle-key').events.click();
+  assert.equal(el('base-url').disabled, true);
+  await el('form').events.submit({preventDefault() {}});
+  assert.equal(requests.at(-1).key_action, 'pause');
+  assert.equal(requests.at(-1).network, 'proxy7897');
+  assert.equal(el('toggle-key').textContent, '恢复项目 Key');
+  assert.match(el('effective-text').textContent, /example\.test/);
+  el('toggle-key').events.click();
+  await el('test').events.click();
+  assert.equal(requests.at(-1).key_action, 'resume');
+  assert.equal(requests.at(-1).key, '');
+  assert.match(el('effective-text').textContent, /draft\.test/);
+  await el('form').events.submit({preventDefault() {}});
+  assert.equal(requests.at(-1).key_action, 'resume');
+  el('clear-key').events.click();
+  await el('form').events.submit({ preventDefault() {} });
+  assert.equal(requests.at(-1).key_action, 'default');
+  state.projects.push({ id: 'remote', name: '远程', host: 'host-1', host_name: 'demo', path: '/tmp/b', remote: true, config: structuredClone(base) });
+  await vm.runInContext('refresh()', context);
+  await el('projects').children[1].events.click();
+  assert.equal(el('shared-host').hidden, false);
+  state.projects.push({ ...state.projects[1], id: 'remote-2' });
+  await vm.runInContext('refresh()', context);
+  el('model').value = 'draft-model'; el('model').events.input();
+  el('initialize').events.click();
+  assert.equal(el('init-host').children.length, 2, 'one entry for each host');
+  assert.equal(el('init-host').value, 'host-1');
+  assert.equal(el('initialization-result').hidden, true, 'no results from the Mac appear on a server');
+  assert.equal(el('init-tunnel-row').hidden, false);
+  el('init-tunnel').checked = true;
+  await el('init-run').events.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(requests.at(-1))), { action: 'initialize', host_id: 'host-1', network: 'proxy7897' });
+  assert.equal(el('model').value, 'draft-model');
+  el('init-host').value = 'local'; el('init-host').events.change();
+  assert.equal(el('init-tunnel-row').hidden, true);
+  el('init-cancel').events.click();
+  assert.equal(el('diagnostic').hidden, true);
+  await el('projects').children[0].events.click();
+  assert.equal(el('shared-host').hidden, true);
+  el('search').value = 'no matching project'; el('search').events.input();
+  assert.equal(el('projects').children[0].textContent, '没有匹配的项目');
+  state.projects.shift();
+  const previous = requests.length;
+  await vm.runInContext('refresh()', context);
+  await vm.runInContext('refresh()', context);
+  assert.equal(requests.slice(previous).some(r => r.action !== 'snapshot'), false, 'remote-only lists wait for a click');
+  assert.equal(el('empty').hidden, false);
+  console.log('PASS: ' + (webMode ? 'embedded-page bridge' : 'native bridge') + ', project-only editor, blank inheritance, saved key replacement, dirty refresh and search.');
+})().catch(e => { console.error(e); process.exitCode = 1; });

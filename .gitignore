@@ -21,4 +21,3 @@ config.toml
 web-ui.json
 .machine-id
 **/plugins/project-keys/manager.json
-**/plugins/project-keys/.mcp.json
