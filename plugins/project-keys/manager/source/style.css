@@ -182,7 +182,11 @@ h1 { overflow-wrap: anywhere; }
 .audit summary { font-weight: 500; cursor: pointer; color: var(--text); }
 .audit p { margin: 8px 0 4px; }
 .audit ul { margin: 0; padding-left: 18px; overflow-wrap: anywhere; max-height: 150px; overflow: auto; }
-.shared-host { margin-top: 0; border-left: 3px solid #b58b4e; }
+.shared-host { position: relative; padding-right: 42px; border-left: 3px solid #b58b4e; }
+#shared-host-close { position: absolute; top: 5px; right: 6px; width: 28px; height: 28px;
+  border: 0; border-radius: 6px; padding: 0; font-size: 18px; line-height: 1;
+  background: transparent; color: var(--muted); }
+#shared-host-close:hover { background: var(--hover); color: var(--text); }
 
 /* Environment setup is shared by projects on the same host. */
 .brand { padding-right: 15px; }

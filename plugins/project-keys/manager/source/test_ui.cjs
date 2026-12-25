@@ -32,6 +32,10 @@ function respond(payload) {
   requests.push(payload);
   let result;
   if (payload.action === 'snapshot') result = structuredClone(state);
+  else if (payload.action === 'mark_ssh_notice_seen') {
+    state.ssh_notice_seen = true;
+    return { seen: true };
+  }
   else {
     const p = state.projects.find(p => p.id === payload.id);
     if (payload.action === 'test') return { verified_model: p.config.model };
@@ -173,8 +177,24 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
   await vm.runInContext('refresh()', context);
   await el('projects').children[1].events.click();
   assert.equal(el('shared-host').hidden, false);
+  assert.equal(state.ssh_notice_seen, true);
+  await vm.runInContext('refresh(true)', context);
+  assert.equal(el('shared-host').hidden, false, 'refresh keeps first notice visible until dismissed');
+  const beforeClose = requests.length;
+  el('shared-host-close').events.click();
+  assert.equal(el('shared-host').hidden, true);
+  assert.equal(requests.length, beforeClose, 'dismissal does not trigger any SSH request');
+  await vm.runInContext('refresh(true)', context);
+  assert.equal(el('shared-host').hidden, true);
   state.projects.push({ ...state.projects[1], id: 'remote-2' });
   await vm.runInContext('refresh()', context);
+  await el('projects').children[2].events.click();
+  assert.equal(el('shared-host').hidden, true, 'other remote projects do not repeat the notice');
+  await el('projects').children[0].events.click();
+  await vm.runInContext('sshNoticeShown = false; refresh()', context);
+  await el('projects').children[1].events.click();
+  assert.equal(el('shared-host').hidden, true, 'a new session reads the saved flag');
+  assert.equal(requests.filter(r => r.action === 'mark_ssh_notice_seen').length, 1);
   el('model').value = 'draft-model'; el('model').events.input();
   el('initialize').events.click();
   assert.equal(el('init-host').children.length, 2, 'one entry for each host');

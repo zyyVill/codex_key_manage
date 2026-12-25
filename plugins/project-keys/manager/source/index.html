@@ -14,7 +14,7 @@
   <div class="filters" role="group" aria-label="按位置筛选"><button data-filter="all" class="selected">全部</button><button data-filter="local">本机</button><button data-filter="remote">服务器</button></div>
   <div class="list-title"><span>项目 <b id="project-count">—</b></span><button id="refresh" title="刷新项目列表" aria-label="刷新项目列表">↻</button></div>
   <nav id="projects" aria-label="Codex 项目"><div class="loading">正在读取 Codex 项目…</div></nav>
-  <footer><span class="live small"></span><span id="sync-label">连接本机 Codex 配置</span><span class="version">v1.6</span></footer>
+  <footer><span class="live small"></span><span id="sync-label">连接本机 Codex 配置</span><span class="version">v1.6.1</span></footer>
 </aside>
 <main>
   <header><div class="header-copy"><div class="eyebrow">连接设置</div><div class="header-note">按项目管理模型、凭据和链路</div></div><div class="header-tools"><span id="location" class="location">本机配置</span></div></header>
@@ -28,7 +28,10 @@
   <section id="editor">
     <div class="heading"><div><h1 id="project-name">项目连接</h1><p id="project-path" class="path">正在读取项目列表</p></div><span id="mode" class="mode">默认配置</span></div>
     <div class="intro">项目可以独立使用 Key 和接口地址。留空的选项沿用该主机的默认配置。</div>
-    <p id="shared-host" class="shared-host" hidden>同一 SSH 账号下的 Mac 共用项目配置和凭据。反向代理端口仅在服务器本机监听，其他本机进程也可能使用。需要隔离时，请使用独立账号并限制端口访问。</p>
+    <div id="shared-host" class="shared-host" role="note" hidden>
+      <span>同一 SSH 账号下的 Mac 共用项目配置和凭据。反向代理端口仅在服务器本机监听，其他本机进程也可能使用。需要隔离时，请使用独立账号并限制端口访问。</span>
+      <button type="button" id="shared-host-close" aria-label="关闭 SSH 共享提醒" title="关闭提醒">×</button>
+    </div>
     <div id="notice" class="notice" role="status" hidden></div>
     <div id="remote-loading" class="remote-status" hidden><span class="spinner"></span><span>正在读取服务器上的项目配置…</span></div>
     <form id="form" autocomplete="off">

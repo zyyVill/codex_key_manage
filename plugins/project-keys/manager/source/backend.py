@@ -304,6 +304,7 @@ def snapshot():
                 p['config'] = {'loaded': False, 'error': str(e)}
         p.pop('connection', None)
     return {'projects': listing, 'orphaned_projects': orphaned, 'host_initialization': True,
+            'ssh_notice_seen': (DATA / '.ssh-notice-seen').is_file(),
             'first_setup': not (DATA / 'settings.json').exists(),
             'default': {**defaults, 'base_url': defaults['effective_base_url'],
             'provider': defaults['default_provider'], 'auth_source': defaults['default_source']},
@@ -314,6 +315,10 @@ def dispatch(request):
     action = request.get('action')
     if action == 'snapshot':
         return snapshot()
+    if action == 'mark_ssh_notice_seen':
+        DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_write(DATA / '.ssh-notice-seen', '1\n')
+        return {'seen': True}
     if action == 'initialize':
         # Resolve a trusted host from Codex, never from the editor draft.
         if 'host_id' in request:

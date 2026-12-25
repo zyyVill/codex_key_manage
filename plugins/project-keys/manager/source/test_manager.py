@@ -12,6 +12,19 @@ import backend
 
 
 class ConfigTests(unittest.TestCase):
+    def test_ssh_notice_is_local_and_persistent(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(backend, 'DATA', Path(temp) / 'preferences'), \
+             patch.object(backend, 'all_projects', return_value=[]), \
+             patch.object(backend, 'public_defaults', return_value={
+                 'effective_base_url': '', 'default_provider': '', 'default_source': ''}), \
+             patch.object(backend, 'remote_call') as remote:
+            self.assertFalse(backend.snapshot()['ssh_notice_seen'])
+            backend.dispatch({'action': 'mark_ssh_notice_seen'})
+            self.assertTrue(backend.snapshot()['ssh_notice_seen'])
+            self.assertTrue(backend.snapshot()['first_setup'])
+            remote.assert_not_called()
+
     def test_host_route_preserves_provider_id_and_restores_original_settings(self):
         from host_manager import managed_global
         original = '# settings\nmodel_provider="custom"\n[model_providers.custom]\nname="Existing"\nbase_url="https://example.test/v1"\nrequires_openai_auth=true\n[features]\nkeep=true\n'

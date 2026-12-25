@@ -153,13 +153,27 @@ function populate(config) {
   else if (config.exists === false) notice('项目目录暂不可访问。请先挂载磁盘或连接服务器后刷新。', 'warn');
   else if (config.managed && !config.enabled) notice('项目分配服务未启用，可能被 CC Switch 切换了配置。点击保存可重新启用。', 'warn');
 }
+let sshNoticeShown = false;
+function updateSSHNotice(project) {
+  const banner = $('shared-host');
+  if (project.remote && selected?.id === project.id) return;
+  banner.hidden = !project.remote || sshNoticeShown || !!data.ssh_notice_seen;
+  if (banner.hidden) return;
+  sshNoticeShown = true;
+  // Remember the first viewing even when the user leaves without clicking ×.
+  rpc({ action: 'mark_ssh_notice_seen' }).catch(() => {
+    // Keep the session flag if the Mac's preferences directory is read-only.
+  });
+}
+$('shared-host-close').addEventListener('click', () => { $('shared-host').hidden = true; });
+
 async function select(p, force = false) {
   if (busy) return;
   if (!force && dirty && !confirm('当前项目的修改尚未保存，是否放弃修改并切换项目？')) return;
+  updateSSHNotice(p);
   const epoch = ++generation; selected = p; loaded = null; dirty = false; notice(''); resetModelChoices();
   $('diagnostic').hidden = true;
   $('repair').hidden = true;
-  $('shared-host').hidden = !p.remote;
   $('editor').hidden = false; $('empty').hidden = true; $('project-name').textContent = p.is_default ? p.host_name + '默认配置' : p.name; $('project-path').textContent = p.is_default ? '供该主机所有未单独设置的项目使用' : p.path;
   document.querySelector('.intro').textContent = p.is_default ? (p.remote ? '留空使用服务器的 Codex 默认配置，也可以在这里手动覆盖。' : '默认继承 CC Switch 当前选中的 Codex 配置，无需重复填写。这里填写的选项会手动覆盖默认值。') : '项目可以独立使用 Key 和接口地址。留空的选项沿用该主机的默认配置。';
   $('scope-description').textContent = p.is_default ? '作为当前主机的默认值，项目可以按需单独覆盖。' : '只应用于当前项目，其他项目继续使用自己的配置。';
