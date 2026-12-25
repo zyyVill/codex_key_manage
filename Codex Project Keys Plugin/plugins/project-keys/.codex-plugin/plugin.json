@@ -1,0 +1,20 @@
+{
+  "name": "project-keys",
+  "version": "0.3.0",
+  "description": "Open a standalone right-side manager for project API keys. Blank fields inherit the current CC Switch connection.",
+  "author": {"name": "zhouyue"},
+  "license": "Private",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "项目 Key 管理",
+    "shortDescription": "项目独立 Key，默认连接交给 CC Switch",
+    "longDescription": "从 Codex 插件入口打开屏幕右侧的独立管理窗口，自动读取 Codex 项目。项目 Key 优先；留空继承 CC Switch。Key 只在管理窗口中填写，远程项目沿用服务器默认连接。",
+    "developerName": "zhouyue",
+    "category": "Developer Tools",
+    "capabilities": ["Interactive", "Read"],
+    "brandColor": "#282828",
+    "defaultPrompt": ["打开右侧项目 Key 管理窗口", "查看项目连接状态"],
+    "screenshots": []
+  }
+}

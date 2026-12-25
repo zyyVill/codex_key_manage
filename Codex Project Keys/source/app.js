@@ -1,0 +1,457 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const pending = new Map(); let requestId = 0;
+let panelToken = '';
+if (typeof location !== 'undefined' && location.protocol === 'http:' && location.hostname === '127.0.0.1') {
+  panelToken = location.hash.slice(1) || sessionStorage.getItem('cpk-panel-token') || '';
+  if (panelToken) sessionStorage.setItem('cpk-panel-token', panelToken);
+  // A reload can reuse this tab's token; keep it out of copied URLs/referrers.
+  if (location.hash) history.replaceState(null, '', location.pathname);
+}
+window.receiveNative = data => {
+  const item = pending.get(data.requestId); if (!item) return;
+  clearTimeout(item.timer); pending.delete(data.requestId);
+  data.ok ? item.resolve(data.result) : item.reject(new Error(data.error || '操作未完成'));
+};
+function rpc(payload) {
+  const timeout = payload.action === 'initialize' ? 75000 : 45000;
+  if (panelToken) {
+    return fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + panelToken },
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(timeout), credentials: 'omit', cache: 'no-store' })
+      .then(response => response.json()).then(data => {
+        if (!data.ok) throw new Error(data.error || '页面连接中断，请从 Codex 插件重新打开。');
+        return data.result;
+      });
+  }
+  return new Promise((resolve, reject) => {
+    const id = ++requestId;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('操作超时，请确认服务器连接后重试。')); }, timeout);
+    pending.set(id, { resolve, reject, timer });
+    if (window.webkit?.messageHandlers?.native) window.webkit.messageHandlers.native.postMessage({ requestId: id, payload });
+    else if (window.CPK_TEST_RPC) window.CPK_TEST_RPC({ requestId: id, payload });
+    else { clearTimeout(timer); pending.delete(id); reject(new Error('请从 Codex 的项目 Key 管理插件重新打开此页面。')); }
+  });
+}
+let data = { projects: [], default: {} }, selected = null, filter = 'all', dirty = false, busy = false;
+let loaded = null, keyMode = 'keep', generation = 0, refreshing = false;
+const remoteCache = new Map();
+
+function notice(text, kind = '') {
+  $('notice').textContent = text; $('notice').className = 'notice ' + kind; $('notice').hidden = !text;
+}
+function setBusy(value) {
+  busy = value;
+  $('initialize').disabled = value;
+  for (const id of ['save', 'reset', 'test', 'diagnose', 'repair', 'model-refresh', 'model-select', 'model', 'api-key', 'network', 'toggle-key', 'clear-key', 'key-visibility'])
+    $(id).disabled = value || !loaded?.loaded || !loaded?.exists;
+  $('base-url').disabled = $('api-key').disabled || isPaused();
+}
+function renderList() {
+  const q = $('search').value.toLowerCase(); const target = $('projects'); target.replaceChildren();
+  const rows = data.projects.filter(p => (filter === 'all' || p.remote === (filter === 'remote')) &&
+    (p.name + ' ' + p.path + ' ' + p.host_name).toLowerCase().includes(q));
+  $('project-count').textContent = String(data.projects.filter(p => !p.is_default).length);
+  for (const p of rows) {
+    const config = p.config || remoteCache.get(p.id); const custom = config?.managed;
+    const row = document.createElement('button'); row.type = 'button';
+    row.className = 'project ' + (selected?.id === p.id ? 'active ' : '') + (custom ? 'custom' : 'default');
+    row.setAttribute('aria-pressed', String(selected?.id === p.id)); row.title = p.path;
+    const icon = document.createElement('span'); icon.className = 'project-icon'; icon.textContent = p.is_default ? '◈' : p.remote ? '⇄' : '▱';
+    const copy = document.createElement('span'); copy.className = 'project-copy';
+    const name = document.createElement('strong'); name.textContent = p.name;
+    const subtitle = document.createElement('small'); subtitle.textContent = p.host_name + ' · ' + (config?.key_paused ? '临时使用默认 Key' : custom ? '独立配置' : p.remote && !config ? '点击读取' : '默认配置');
+    copy.append(name, subtitle); const dot = document.createElement('span'); dot.className = 'project-dot';
+    row.append(icon, copy, dot); row.addEventListener('click', () => select(p)); target.append(row);
+  }
+  if (!rows.length) { const empty = document.createElement('div'); empty.className = 'no-results'; empty.textContent = '没有匹配的项目'; target.append(empty); }
+}
+function renderAudit() {
+  const rows = data.orphaned_projects || [];
+  $('audit').hidden = !rows.length;
+  $('audit-title').textContent = '待核对的本机配置（' + rows.length + '）';
+  const list = $('audit-list');
+  list.replaceChildren();
+  for (const item of rows) {
+    const row = document.createElement('li');
+    const status = item.key_paused ? '独立 Key 已暂停' : item.has_key ? '已配置独立 Key' : '沿用默认 Key';
+    row.textContent = item.name + ' · ' + status + ' · ' + item.path;
+    list.append(row);
+  }
+}
+function renderDefaults() {
+  const defaults = selected?.remote ? loaded || {} : { default_base_url: data.default.base_url, default_provider: data.default.provider, default_model: data.default.default_model || data.default.model, default_source: data.default.auth_source };
+  $('default-url').textContent = defaults.default_base_url || '—';
+  $('default-provider').textContent = defaults.default_provider || '—';
+  $('default-model').textContent = defaults.default_model || defaults.model || '—';
+  $('default-source').textContent = defaults.default_source || selected?.host_name || '本机';
+  $('defaults-caption').textContent = selected?.is_default ? '继承来源' : '当前默认配置';
+  $('base-hint').textContent = isPaused() ? '上方保留原项目地址。当前使用主机默认接口。' : '默认接口 ' + (defaults.default_base_url || '未配置');
+}
+function keyAction() {
+  if ($('api-key').value.trim()) return 'replace';
+  return keyMode === 'keep' && !loaded?.has_key && !loaded?.key_paused ? 'default' : keyMode;
+}
+function isPaused() {
+  return keyAction() === 'pause' || (keyAction() === 'keep' && loaded?.key_paused);
+}
+function effective() {
+  const action = keyAction(), paused = isPaused();
+  const saved = loaded?.has_key || loaded?.key_paused;
+  const custom = action === 'replace' || action === 'resume' || (action === 'keep' && loaded?.has_key);
+  const target = (!paused && $('base-url').value.trim()) || loaded?.default_base_url || '未设置接口';
+  const billing = custom ? '项目 Key' : selected?.remote ? '服务器默认 Key' : '本机默认 Key';
+  $('effective-text').textContent = (dirty ? '待验证' : '当前') + ' · ' + billing + ' 计费 · ' + target;
+  $('toggle-key').hidden = !saved || action === 'replace' || action === 'default';
+  $('toggle-key').textContent = paused ? '恢复项目 Key' : '临时使用默认 Key';
+  $('clear-key').hidden = !saved || action === 'default';
+  $('base-url').disabled = busy || !loaded?.loaded || paused;
+  $('key-hint').textContent = action === 'default' && saved ? '保存后删除原项目 Key。' :
+    action === 'replace' ? '验证通过后使用新 Key。' : paused ? '项目 Key 已保留，暂停期间使用主机默认连接。' :
+    action === 'resume' ? '验证通过后恢复已保存的项目 Key。' : saved ? '已保存独立 Key，留空保留。' : '当前沿用默认认证。';
+  $('dirty-label').textContent = dirty ? '有未保存的更改' : '';
+  renderDefaults();
+}
+function modelOption(label, value) {
+  const option = document.createElement('option');
+  option.textContent = label; option.value = value;
+  return option;
+}
+function resetModelChoices() {
+  $('model-picker').hidden = true;
+  $('model-select').replaceChildren();
+  $('model-select').value = '';
+}
+function setModelChoices(models) {
+  const select = $('model-select');
+  select.replaceChildren();
+  const placeholder = modelOption('从列表选择模型…', '');
+  placeholder.disabled = true;
+  select.append(placeholder);
+  for (const model of models) {
+    select.append(modelOption(model, model));
+  }
+  select.value = models.includes($('model').value.trim()) ? $('model').value.trim() : '';
+  $('model-picker').hidden = models.length === 0;
+}
+
+function populate(config) {
+  loaded = config; dirty = false; keyMode = 'keep';
+  resetModelChoices();
+  $('repair').hidden = true; $('diagnostic').hidden = true;
+  $('base-url').value = config.base_url || ''; $('api-key').value = ''; $('api-key').type = 'password';
+  $('model').value = config.model_override || '';
+  $('model').placeholder = config.default_model ? '留空，使用 ' + config.default_model : '留空，使用默认模型';
+  $('model-hint').textContent = config.model_override ? '本项目使用独立模型。清空后恢复默认模型。' : '当前继承主机默认模型。';
+  $('key-visibility').textContent = '显示';
+  $('api-key').placeholder = config.has_key || config.key_paused ? '已保存独立 Key' : '留空，使用默认 Key';
+  $('network').value = config.network || 'auto';
+  $('test-model').textContent = config.model || '未设置';
+  $('mode').textContent = config.key_paused ? '项目 Key 已暂停' : config.managed ? '独立配置' : '默认配置';
+  $('mode').className = 'mode ' + (config.managed ? 'custom' : '');
+  effective(); setBusy(false);
+  if (config.error) notice(config.error, 'error');
+  else if (config.exists === false) notice('项目目录暂不可访问。请先挂载磁盘或连接服务器后刷新。', 'warn');
+  else if (config.managed && !config.enabled) notice('项目分配服务未启用，可能被 CC Switch 切换了配置。点击保存可重新启用。', 'warn');
+}
+async function select(p, force = false) {
+  if (busy) return;
+  if (!force && dirty && !confirm('当前项目的修改尚未保存，是否放弃修改并切换项目？')) return;
+  const epoch = ++generation; selected = p; loaded = null; dirty = false; notice(''); resetModelChoices();
+  $('diagnostic').hidden = true;
+  $('repair').hidden = true;
+  $('shared-host').hidden = !p.remote;
+  $('editor').hidden = false; $('empty').hidden = true; $('project-name').textContent = p.is_default ? p.host_name + '默认配置' : p.name; $('project-path').textContent = p.is_default ? '供该主机所有未单独设置的项目使用' : p.path;
+  document.querySelector('.intro').textContent = p.is_default ? (p.remote ? '留空使用服务器的 Codex 默认配置，也可以在这里手动覆盖。' : '默认继承 CC Switch 当前选中的 Codex 配置，无需重复填写。这里填写的选项会手动覆盖默认值。') : '项目可以独立使用 Key 和接口地址。留空的选项沿用该主机的默认配置。';
+  $('scope-description').textContent = p.is_default ? '作为当前主机的默认值，项目可以按需单独覆盖。' : '只应用于当前项目，其他项目继续使用自己的配置。';
+  $('save').textContent = '验证并保存';
+  $('location').textContent = p.remote ? '服务器 · ' + p.host_name : '本机项目';
+  $('storage-note').textContent = p.remote ? 'Key 保存在服务器用户私有目录（权限 600）。保存后服务器后台服务负责分配。' : 'Key 保存在 macOS 钥匙串。首次保存会启用本机分配服务，退出窗口后仍可使用。';
+  $('remote-loading').hidden = !p.remote; $('form').hidden = true; $('mode').textContent = '读取中';
+  $('base-url').value = ''; $('api-key').value = ''; setBusy(false); renderList();
+  try {
+    const config = p.remote ? await rpc({ action: 'inspect', id: p.id }) : p.config || await rpc({ action: 'inspect', id: p.id });
+    if (epoch !== generation) return;
+    if (p.remote) remoteCache.set(p.id, config);
+    populate(config); $('form').hidden = false; renderList();
+  } catch (e) { if (epoch === generation) { loaded = null; $('mode').textContent = '未连接'; notice(e.message, 'error'); setBusy(false); } }
+  finally { if (epoch === generation) $('remote-loading').hidden = true; }
+}
+async function refresh(manual = false) {
+  if (refreshing || busy) return; refreshing = true;
+  try {
+    const fresh = await rpc({ action: 'snapshot' });
+    if (busy) return;
+    data = fresh; renderList(); renderAudit();
+    $('sync-label').textContent = '已同步 · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    if (!selected && data.projects.length) await select(data.projects.find(p => !p.remote) || data.projects[0]);
+    else if (!data.projects.length) {
+      generation++; selected = null; loaded = null; dirty = false;
+      $('api-key').value = ''; resetModelChoices();
+      $('editor').hidden = true; $('empty').hidden = false;
+    }
+    else if (selected) {
+      const current = data.projects.find(p => p.id === selected.id);
+      if (!current) {
+        generation++; selected = null; loaded = null; dirty = false;
+        await select(data.projects.find(p => !p.remote) || data.projects[0]);
+      } else {
+        selected = current; renderDefaults();
+        if (!dirty && !current.remote && current.config &&
+            (manual || JSON.stringify(current.config) !== JSON.stringify(loaded))) populate(current.config);
+        if (manual && current.remote && !dirty) await select(current, true);
+      }
+    }
+  } catch (e) { notice(e.message, 'error'); $('sync-label').textContent = '暂未同步 · 可点击刷新'; }
+  finally { refreshing = false; }
+}
+async function validate(action) {
+  if (busy || !selected || !loaded) return;
+  const id = selected.id;
+  const key = $('api-key').value.trim();
+  const key_action = keyAction();
+  const model = $('model').value.trim();
+  const base_url = $('base-url').value.trim();
+  if (action === 'save' && key_action === 'default' && (loaded.has_key || loaded.key_paused)
+      && !confirm('确认删除独立 Key 并改用默认 Key 计费？')) return;
+  if (key_action === 'default' && base_url && base_url !== loaded.default_base_url
+      && !confirm('将使用主机默认 Key 请求 ' + base_url + '，确认信任此地址？')) return;
+  setBusy(true); notice('正在验证 ' + (model || loaded.default_model || loaded.model || '当前模型') + ' 的流式回复…');
+  try {
+    const config = await rpc({ action, id, model, base_url, key, key_action, network: $('network').value,
+      expected_hash: loaded.config_hash, expected_model: loaded.model,
+      expected_default_model: loaded.default_model || loaded.model,
+      expected_default: loaded.default_base_url });
+    if (selected?.id !== id) return;
+    if (action === 'test') {
+      notice(config.verified_model + ' 已完整回复。' + (dirty ? '尚未保存。' : '连接设置未变。'));
+      return;
+    }
+    if (selected.remote) remoteCache.set(id, config); else selected.config = config;
+    populate(config); notice(config.verified_model + ' 验证通过，项目设置已保存。'); renderList();
+  } catch (e) { notice(e.message, 'error'); }
+  finally { setBusy(false); }
+}
+async function readModels() {
+  if (busy || !selected || !loaded) return;
+  const id = selected.id;
+  const key = $('api-key').value.trim();
+  const key_action = keyAction();
+  const model = $('model').value.trim();
+  const base_url = $('base-url').value.trim();
+  if (key_action === 'default' && base_url && base_url !== loaded.default_base_url
+      && !confirm('将使用主机默认 Key 请求 ' + base_url + '，确认信任此地址？')) return;
+  resetModelChoices(); setBusy(true); notice('正在从中转站读取模型列表…');
+  try {
+    const result = await rpc({ action: 'models', id, model, base_url, key, key_action,
+      network: $('network').value, expected_hash: loaded.config_hash, expected_model: loaded.model,
+      expected_default_model: loaded.default_model || loaded.model,
+      expected_default: loaded.default_base_url });
+    if (selected?.id !== id) return;
+    const models = Array.isArray(result?.models) ? result.models.filter(item => typeof item === 'string') : [];
+    setModelChoices(models);
+    if (!models.length) {
+      notice('中转站没有返回可用模型。可以继续手动输入模型。', 'warn');
+      return;
+    }
+    notice('已读取 ' + models.length + ' 个模型，请从下拉框选择。');
+  } catch (e) {
+    if (selected?.id === id) notice(e.message, 'error');
+  } finally {
+    setBusy(false);
+  }
+}
+
+function renderStages(stages, target = 'diagnostic') {
+  const box = $(target); box.replaceChildren();
+  if (target === 'diagnostic' && stages && stages.length) {
+    const heading = document.createElement('div'); heading.className = 'diagnostic-heading';
+    heading.textContent = '链路诊断结果';
+    box.append(heading);
+  }
+  for (const item of stages || []) {
+    const row = document.createElement('div'); row.className = 'diagnostic-row ' + (item.status || '');
+    const mark = document.createElement('span'); mark.textContent = item.status === 'passed' ? '✓' : item.status === 'failed' ? '×' : item.status === 'warning' ? '!' : '·';
+    const label = document.createElement('strong'); label.textContent = item.label || '修复步骤';
+    const detail = document.createElement('span'); detail.textContent = item.detail || '';
+    row.append(mark, label, detail); box.append(row);
+  }
+  box.hidden = !(stages && stages.length);
+}
+const setupDialog = $('init-dialog');
+const setupResults = new Map();
+let initializing = false;
+function showSetupState(state) {
+  const status = $('init-status');
+  status.className = state?.kind || '';
+  status.textContent = state?.message || '';
+  status.hidden = !state;
+  renderStages(state?.stages || [], 'initialization-result');
+  $('init-run').textContent = initializing ? '初始化中…' : state ? '重新初始化' : '开始初始化';
+  $('init-cancel').textContent = state ? '关闭' : '取消';
+}
+function updateSetupTarget() {
+  const host = $('init-host').value;
+  const remote = host !== 'local';
+  $('init-tunnel-row').hidden = !remote;
+  const saved = setupResults.get(host);
+  $('init-tunnel').checked = remote && !!saved?.tunnel;
+  $('init-scope').textContent = remote
+    ? '通过 SSH 检查环境并部署网关。升级可能重启网关，建议等当前回复结束后再操作。'
+    : '检查运行环境、Codex 配置和代理端口，按需启动本机网关。';
+  showSetupState(saved);
+}
+function openSetup() {
+  if (busy || setupDialog.open) return;
+  const hosts = new Map([['local', { name: '本机 Mac', count: 0 }]]);
+  for (const p of data.projects) {
+    const id = p.remote ? p.host : 'local';
+    if (!id || p.is_default) continue;
+    if (!hosts.has(id)) hosts.set(id, { name: '服务器 · ' + p.host_name, count: 0 });
+    hosts.get(id).count++;
+  }
+  const picker = $('init-host');
+  picker.replaceChildren();
+  for (const [id, host] of hosts) picker.append(modelOption(host.name + '（' + host.count + ' 个项目）', id));
+  picker.value = selected?.remote && hosts.has(selected.host) ? selected.host : 'local';
+  updateSetupTarget();
+  setupDialog.showModal();
+}
+function closeSetup() {
+  if (!initializing) setupDialog.close();
+}
+async function initializeEnvironment() {
+  if (busy || !setupDialog.open || initializing) return;
+  const host = $('init-host').value;
+  const remote = host !== 'local';
+  const tunnel = remote && $('init-tunnel').checked;
+  const request = { action: 'initialize' };
+  if (remote) {
+    // A stale panel backend would otherwise interpret a host-only call as local.
+    if (!data.host_initialization) {
+      showSetupState({ kind: 'failed', message: '请重新启动新版管理器后再初始化服务器。' });
+      return;
+    }
+    request.host_id = host;
+    if (tunnel) request.network = 'proxy7897';
+  }
+  initializing = true;
+  setBusy(true);
+  const controls = ['init-close', 'init-cancel', 'init-host', 'init-run', 'init-tunnel'];
+  for (const id of controls) $(id).disabled = true;
+  showSetupState({ kind: 'running', message: remote ? '正在连接服务器并检查网关…' : '正在检查本机环境并启动网关…' });
+  let state;
+  try {
+    const result = await rpc(request);
+    state = { kind: result.ok ? 'passed' : 'failed', tunnel,
+      message: result.ok ? '初始化完成' : '初始化未完成，请检查下方提示',
+      stages: Array.isArray(result.stages) ? result.stages : [] };
+  } catch (e) {
+    state = { kind: 'failed', message: e.message, tunnel };
+  } finally {
+    initializing = false;
+    setBusy(false);
+    for (const id of controls) $(id).disabled = false;
+  }
+  setupResults.set(host, state);
+  showSetupState(state);
+  $('init-cancel').focus();
+  if (state.kind === 'passed') {
+    if (remote) for (const p of data.projects) if (p.host === host) remoteCache.delete(p.id);
+    if (!dirty && remote && selected?.host === host) await refresh(true);
+    else if (!remote) await refresh();
+  }
+}
+async function diagnose() {
+  if (busy || !selected || !loaded) return;
+  const id = selected.id;
+  setBusy(true); notice('正在检查项目路由、网关、代理和中转站…'); $('diagnostic').hidden = true; $('repair').hidden = true;
+  try {
+    const result = await rpc({ action: 'diagnose', id, network: loaded.network || 'auto' });
+    if (selected?.id !== id) return;
+    renderStages(result.stages);
+    const repairable = !selected?.is_default && (result.stages || []).some(item =>
+      ['gateway', 'gateway_route', 'proxy'].includes(item.id) && item.status === 'failed');
+    $('repair').hidden = !!result.ok || !repairable;
+    notice(result.ok ? '链路诊断通过。' : '链路诊断发现问题，请按失败步骤处理。', result.ok ? '' : 'warn');
+  } catch (e) { $('repair').hidden = !!selected?.is_default; notice(e.message, 'error'); }
+  finally { setBusy(false); }
+}
+async function repair() {
+  if (busy || !selected || !loaded) return;
+  const id = selected.id;
+  setBusy(true); notice('正在修复本地网关、服务器服务和代理链路…');
+  try {
+    const result = await rpc({ action: 'repair', id, network: loaded.network || 'auto' });
+    if (selected?.id !== id) return;
+    const diagnostic = result?.diagnostic || result;
+    renderStages(diagnostic?.stages || result?.steps || result?.stages || []);
+    $('repair').hidden = !!diagnostic?.ok;
+    notice(diagnostic?.ok ? '链路修复并复核通过。' : '自动修复未完全完成，请查看修复步骤。', diagnostic?.ok ? '' : 'warn');
+  } catch (e) {
+    $('repair').hidden = false;
+    notice(e.message, 'error');
+  } finally { setBusy(false); }
+}
+$('form').addEventListener('submit', event => { event.preventDefault(); return validate('save'); });
+$('test').addEventListener('click', () => validate('test'));
+$('model-refresh').addEventListener('click', readModels);
+$('initialize').addEventListener('click', openSetup);
+$('init-host').addEventListener('change', updateSetupTarget);
+$('init-tunnel').addEventListener('change', () => showSetupState(null));
+$('init-close').addEventListener('click', closeSetup);
+$('init-cancel').addEventListener('click', closeSetup);
+$('init-run').addEventListener('click', initializeEnvironment);
+setupDialog.addEventListener('cancel', event => { if (initializing) event.preventDefault(); });
+setupDialog.addEventListener('close', () => $('initialize').focus());
+$('model-select').addEventListener('change', () => {
+  if (busy || !$('model-select').value) return;
+  $('model').value = $('model-select').value;
+  $('model-hint').textContent = '保存后本项目使用所选模型。清空后恢复默认模型。';
+  $('test-model').textContent = $('model').value;
+  dirty = true; notice(''); effective();
+});
+$('diagnose').addEventListener('click', diagnose);
+$('repair').addEventListener('click', repair);
+$('toggle-key').addEventListener('click', () => {
+  if (busy || !loaded) return;
+  resetModelChoices();
+  if (keyMode !== 'keep') keyMode = 'keep';
+  else keyMode = loaded.key_paused ? 'resume' : 'pause';
+  if (isPaused()) $('base-url').value = loaded.base_url || '';
+  dirty = true; notice(''); effective();
+});
+$('reset').addEventListener('click', async () => {
+  if (busy || !selected || !loaded) return;
+  if (!confirm(selected.is_default ? '清除工具内的默认设置，恢复继承 Codex / CC Switch 原来的默认连接？各项目独立设置保留。' : '恢复此项目的默认配置？独立 Key 会被移除，其他项目不受影响。')) return;
+  setBusy(true);
+  try {
+    const config = await rpc({ action: 'reset', id: selected.id, expected_hash: loaded.config_hash });
+    if (selected.remote) remoteCache.set(selected.id, config); else selected.config = config;
+    populate(config); renderList(); notice('已恢复原配置，下一次新对话使用默认连接。');
+  } catch (e) { notice(e.message, 'error'); }
+  finally { setBusy(false); }
+});
+for (const id of ['model', 'base-url', 'api-key', 'network']) $(id).addEventListener('input', () => {
+  dirty = true; if (id === 'api-key') keyMode = 'keep';
+  if (id === 'model') {
+    const value = $('model').value.trim();
+    $('model-hint').textContent = value ? '保存后本项目使用指定模型。清空后恢复默认模型。' : '将使用主机默认模型。';
+    $('test-model').textContent = value || loaded?.default_model || '未设置';
+    const picker = $('model-select');
+    picker.value = Array.from(picker.children).some(option => option.value === value) ? value : '';
+  } else resetModelChoices();
+  notice(''); effective();
+});
+$('clear-key').addEventListener('click', () => {
+  resetModelChoices(); $('api-key').value = ''; keyMode = 'default'; dirty = true;
+  if (loaded.key_paused) $('base-url').value = '';
+  $('api-key').placeholder = '使用默认 Key'; notice(''); effective();
+});
+$('key-visibility').addEventListener('click', () => { const visible = $('api-key').type === 'password'; $('api-key').type = visible ? 'text' : 'password'; $('key-visibility').textContent = visible ? '隐藏' : '显示'; });
+$('search').addEventListener('input', renderList);
+$('refresh').addEventListener('click', () => refresh(true));
+document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
+  filter = button.dataset.filter; document.querySelectorAll('[data-filter]').forEach(b => b.classList.toggle('selected', b === button)); renderList();
+}));
+document.addEventListener('keydown', event => { if (!setupDialog.open && event.metaKey && event.key.toLowerCase() === 'k') { event.preventDefault(); $('search').focus(); } });
+resetModelChoices(); $('initialization-result').hidden = true; refresh(); setInterval(() => { if (!setupDialog.open) refresh(); }, 3000);
