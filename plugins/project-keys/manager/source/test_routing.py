@@ -114,6 +114,60 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(core.restored(text, self.codex), original)
             self.assertNotIn(core.base64.b64encode(original.splitlines(True)[0].encode()).decode(), text)
 
+    def test_new_ssh_project_missing_defaults_then_read_with_unsaved_pair(self):
+        project = {**self.p, 'remote': True}
+        request = {'action': 'models', 'project': project, 'key_action': 'default',
+                   'base_url': '', 'key': '', 'network': 'direct', 'expected_hash': '0'}
+        home = self.root / 'ssh-home'
+        home.mkdir()
+        (home / '.codex').symlink_to(self.codex, target_is_directory=True)
+        with patch.object(remote_agent.Path, 'home', return_value=home), \
+             patch.object(remote_agent, 'directory', return_value=self.data), \
+             patch.object(host_manager, 'original_key', side_effect=core.UserError('missing')) as default_key, \
+             patch.object(remote_agent, 'get_secret') as saved_key, \
+             patch.object(host_manager, 'upstream_request') as upstream:
+            with self.assertRaisesRegex(core.UserError, '服务器.*API Key.*Base URL'):
+                remote_agent.handle_remote(request)
+            request['base_url'] = 'https://draft.example/v1'
+            with self.assertRaisesRegex(core.UserError, '服务器.*API Key'):
+                remote_agent.handle_remote(request)
+            upstream.assert_not_called()
+            response = upstream.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'{"data":[{"id":"new-model"}]}'
+            request.update(key_action='replace', key='dummy-draft')
+            result = remote_agent.handle_remote(request)
+            self.assertEqual(result, {'models': ['new-model']})
+            self.assertEqual(upstream.call_args.args[:3], ('https://draft.example/v1', '/models', 'dummy-draft'))
+            self.assertEqual(upstream.call_args.args[4], 'direct')
+            self.assertEqual(default_key.call_count, 2)
+            saved_key.assert_not_called()
+            self.assertFalse(self.data.exists())
+            self.assertEqual((self.codex / 'config.toml').read_text(), self.original)
+
+    def test_models_missing_server_url_and_stale_version_stop_before_request(self):
+        connection = {'provider': {}, 'name': 'custom', 'data': {}}
+        with patch.object(host_manager, 'default_connection', return_value=connection), \
+             patch.object(host_manager, 'upstream_request') as upstream:
+            with self.assertRaisesRegex(core.UserError, '服务器.*Base URL'):
+                host_manager.available_models(self.p, self.codex, self.data, None, {'key_action': 'default'})
+            with self.assertRaisesRegex(core.UserError, '项目配置已更改'):
+                host_manager.available_models(self.p, self.codex, self.data, None, {'expected_hash': '7'})
+            upstream.assert_not_called()
+
+    def test_saved_key_and_catalogue_http_error_do_not_fall_back(self):
+        core.atomic_write(self.data / 'settings.json', json.dumps({'projects': {
+            self.p['id']: {'has_key': True, 'base_url': 'https://saved.example/v1'}}}))
+        with patch.object(host_manager, 'original_key') as default_key, \
+             patch.object(host_manager, 'upstream_request') as upstream:
+            upstream.side_effect = HTTPError('https://saved.example/v1/models', 401, 'secret-msg', {}, None)
+            with self.assertRaisesRegex(core.UserError, '401.*API Key') as error:
+                host_manager.available_models(self.p, self.codex, self.data, lambda _: 'dummy-saved')
+            self.assertNotIn('secret-msg', str(error.exception))
+            self.assertEqual(upstream.call_args.args[:3], ('https://saved.example/v1', '/models', 'dummy-saved'))
+            default_key.assert_not_called()
+            upstream.assert_called_once()
+
     def test_models_follow_pending_resume_and_replacement_url(self):
         core.atomic_write(self.data / 'settings.json', json.dumps({'projects': {
             self.p['id']: {'key_paused': True, 'base_url': 'https://project.example/v1'}}}))

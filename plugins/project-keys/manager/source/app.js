@@ -117,7 +117,9 @@ function effective() {
   $('base-url').disabled = busy || !loaded?.loaded || paused;
   $('key-hint').textContent = action === 'default' && saved ? '保存后删除原项目 Key。' :
     action === 'replace' ? '验证通过后使用新 Key。' : paused ? '项目 Key 已保留，暂停期间使用主机默认连接。' :
-    action === 'resume' ? '验证通过后恢复已保存的项目 Key。' : saved ? '已保存独立 Key，留空保留。' : '当前沿用默认认证。';
+    action === 'resume' ? '验证通过后恢复已保存的项目 Key。' : saved ? '已保存独立 Key，留空保留。' : selected?.remote
+      ? '留空使用服务器默认 Key。若服务器未配置，请在此填写。'
+      : '留空使用本机默认 Key。';
   $('dirty-label').textContent = dirty ? '有未保存的更改' : '';
   renderDefaults();
 }
@@ -141,6 +143,7 @@ function resetModelChoices() {
   catalogue = []; shownModels = [];
   modelToggle.hidden = true;
   modelInput.placeholder = loaded?.default_model ? '留空，使用 ' + loaded.default_model : '留空，使用默认模型';
+  $('model-hint').classList.toggle('model-error', false);
   if (catalogueHint) $('model-hint').textContent = catalogueHint;
   catalogueHint = '';
   modelMenu.replaceChildren();
@@ -151,6 +154,7 @@ function commitModel(value) {
   closeModels();
   if (!changed) return;
   catalogueHint = '';
+  $('model-hint').classList.toggle('model-error', false);
   dirty = true;
   $('model-hint').textContent = value ? '保存后本项目使用指定模型。清空后恢复默认模型。' : '将使用主机默认模型。';
   $('test-model').textContent = value || loaded?.default_model || loaded?.model || '未设置';
@@ -246,9 +250,11 @@ function populate(config) {
   $('repair').hidden = true; $('diagnostic').hidden = true;
   $('base-url').value = config.base_url || ''; $('api-key').value = ''; $('api-key').type = 'password';
   draftModel = modelInput.value = config.model_override || '';
-  $('model-hint').textContent = config.model_override ? '本项目使用独立模型。清空后恢复默认模型。' : '当前继承主机默认模型。';
+  $('model-hint').textContent = config.model_override ? '本项目使用独立模型。清空后恢复默认模型。'
+    : '可直接用上方的地址和 Key 读取模型，无需先保存。';
   $('key-visibility').textContent = '显示';
-  $('api-key').placeholder = config.has_key || config.key_paused ? '已保存独立 Key' : '留空，使用默认 Key';
+  $('api-key').placeholder = config.has_key || config.key_paused ? '已保存独立 Key'
+    : selected?.remote ? '留空，使用服务器默认 Key' : '留空，使用本机默认 Key';
   $('network').value = config.network || 'auto';
   $('test-model').textContent = config.model || '未设置';
   $('mode').textContent = config.key_paused ? '项目 Key 已暂停' : config.managed ? '独立配置' : '默认配置';
@@ -331,23 +337,36 @@ async function refresh(manual = false) {
   } catch (e) { notice(e.message, 'error'); $('sync-label').textContent = '暂未同步 · 可点击刷新'; }
   finally { refreshing = false; }
 }
-async function validate(action) {
-  if (busy || !selected || !loaded) return;
-  const id = selected.id;
+// Model lookup, testing and saving share the same in-memory connection draft.
+function connectionRequest(action) {
   const key = $('api-key').value.trim();
   const key_action = keyAction();
-  const model = draftModel.trim();
   const base_url = $('base-url').value.trim();
+  const defaultBase = loaded.default_base_url || '';
   if (action === 'save' && key_action === 'default' && (loaded.has_key || loaded.key_paused)
-      && !confirm('确认删除独立 Key 并改用默认 Key 计费？')) return;
-  if (key_action === 'default' && base_url && base_url !== loaded.default_base_url
-      && !confirm('将使用主机默认 Key 请求 ' + base_url + '，确认信任此地址？')) return;
+      && !confirm('确认删除独立 Key 并改用默认 Key 计费？')) return null;
+  const target = isPaused() ? defaultBase : base_url || defaultBase;
+  const previous = loaded.base_url || defaultBase;
+  const useSaved = (key_action === 'keep' && loaded.has_key) || key_action === 'resume';
+  let source = '';
+  if (key_action === 'default' && target !== defaultBase) {
+    source = selected.remote ? '服务器默认 Key' : '本机默认 Key';
+  } else if (useSaved && target !== previous) {
+    source = '已保存的项目 Key';
+  }
+  if (source && target && !confirm('将使用' + source + '请求 ' + target + '，确认信任此地址？')) return null;
+  return { action, id: selected.id, model: draftModel.trim(), base_url, key, key_action,
+    network: $('network').value, expected_hash: loaded.config_hash, expected_model: loaded.model,
+    expected_default_model: loaded.default_model ?? loaded.model, expected_default: defaultBase };
+}
+async function validate(action) {
+  if (busy || !selected || !loaded) return;
+  const request = connectionRequest(action);
+  if (!request) return;
+  const { id, model } = request;
   setBusy(true); notice('正在验证 ' + (model || loaded.default_model || loaded.model || '当前模型') + ' 的流式回复…');
   try {
-    const config = await rpc({ action, id, model, base_url, key, key_action, network: $('network').value,
-      expected_hash: loaded.config_hash, expected_model: loaded.model,
-      expected_default_model: loaded.default_model || loaded.model,
-      expected_default: loaded.default_base_url });
+    const config = await rpc(request);
     if (selected?.id !== id) return;
     if (action === 'test') {
       notice(config.verified_model + ' 已完整回复。' + (dirty ? '尚未保存。' : '连接设置未变。'));
@@ -360,33 +379,27 @@ async function validate(action) {
 }
 async function readModels() {
   if (busy || !selected || !loaded) return;
-  const id = selected.id;
-  const key = $('api-key').value.trim();
-  const key_action = keyAction();
-  const model = draftModel.trim();
-  const base_url = $('base-url').value.trim();
-  if (key_action === 'default' && base_url && base_url !== loaded.default_base_url
-      && !confirm('将使用主机默认 Key 请求 ' + base_url + '，确认信任此地址？')) return;
-  resetModelChoices(); setBusy(true); notice('正在从中转站读取模型列表…');
+  const request = connectionRequest('models');
+  if (!request) return;
+  const { id } = request;
+  resetModelChoices();
+  catalogueHint = $('model-hint').textContent;
+  setBusy(true); notice('');
+  $('model-hint').textContent = '正在读取模型列表…';
   try {
-    const result = await rpc({ action: 'models', id, model, base_url, key, key_action,
-      network: $('network').value, expected_hash: loaded.config_hash, expected_model: loaded.model,
-      expected_default_model: loaded.default_model || loaded.model,
-      expected_default: loaded.default_base_url });
+    const result = await rpc(request);
     if (selected?.id !== id) return;
     const models = Array.isArray(result?.models) ? result.models.filter(item => typeof item === 'string') : [];
     catalogue = [...new Set(models.filter(Boolean))];
-    if (!catalogue.length) {
-      notice('中转站没有返回可用模型。可以继续手动输入模型。', 'warn');
-      return;
-    }
-    notice('');
+    if (!catalogue.length) throw new Error('中转站没有返回可用模型。可以继续手动输入模型。');
     modelToggle.hidden = false;
     modelInput.placeholder = '输入名称搜索 · ' + modelInput.placeholder;
-    catalogueHint = $('model-hint').textContent;
     $('model-hint').textContent = '已读取 ' + catalogue.length + ' 个模型，输入名称即可搜索。';
   } catch (e) {
-    if (selected?.id === id) notice(e.message, 'error');
+    if (selected?.id === id) {
+      $('model-hint').textContent = e.message;
+      $('model-hint').classList.toggle('model-error', true);
+    }
   } finally {
     setBusy(false);
     if (selected?.id === id && catalogue.length) openModels();

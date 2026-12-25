@@ -33,6 +33,26 @@ class CCSwitchTests(unittest.TestCase):
             c.execute('UPDATE providers SET is_current=0')
             c.execute('INSERT INTO providers VALUES(?,?,?,?)', (name, 'codex', 1, json.dumps(value)))
 
+    def test_models_use_current_defaults_and_guard_changed_destination(self):
+        project = {'id': 'fresh'}
+        data = self.root / 'data'
+        request = {'expected_default': 'https://first.test/v1', 'base_url': '', 'key_action': 'default'}
+        with patch.object(host_manager, 'upstream_request') as upstream:
+            response = upstream.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'{"data":[{"id":"example-model"}]}'
+            host_manager.available_models(project, self.codex, data, None, request, mac=True)
+            self.assertEqual(upstream.call_args.args[:3], ('https://first.test/v1', '/models', 'first-key'))
+            self.select('Second', 'second-key', 'https://second.test/v1')
+            request.update(key_action='replace', key='dummy-draft')
+            with self.assertRaisesRegex(UserError, '默认接口已更改'):
+                host_manager.available_models(project, self.codex, data, None, request, mac=True)
+            upstream.assert_called_once()
+            request['base_url'] = 'https://draft.test/v1'
+            host_manager.available_models(project, self.codex, data, None, request, mac=True)
+            self.assertEqual(upstream.call_args.args[:3], ('https://draft.test/v1', '/models', 'dummy-draft'))
+            self.assertFalse(data.exists())
+
     def test_default_tracks_selected_provider_and_public_state_has_no_key(self):
         self.assertEqual(gateway.original_key(self.codex), 'first-key')
         self.select('Second', 'second-key', 'https://second.test/v1')

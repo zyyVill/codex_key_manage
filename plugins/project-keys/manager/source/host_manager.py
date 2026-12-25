@@ -31,6 +31,18 @@ MODEL_ID_RE = re.compile(r'[\w./:@+-]{1,128}', re.UNICODE)
 MODEL_LIST_LIMIT = 2 * 1024 * 1024
 
 
+def provider_base(connection):
+    return connection['provider'].get('base_url') or (
+        'https://api.openai.com/v1' if connection['name'] == 'openai' else '')
+
+
+def catalogue_error(status):
+    reason = {401: '认证失败，请核对 API Key 和 Base URL 是否匹配。',
+              403: '当前 Key 无权读取模型列表，可核对权限或手动输入模型名。',
+              404: '找不到模型列表接口，请核对 Base URL 是否需要包含 /v1，或手动输入模型名。'}
+    return UserError(f'中转站返回 HTTP {status}，' + reason.get(status, '无法读取模型列表。'))
+
+
 def available_models(project, codex, directory, get_key, request=None, mac=False):
     """Fetch a safe list of model IDs from the selected project's upstream.
 
@@ -47,51 +59,56 @@ def available_models(project, codex, directory, get_key, request=None, mac=False
     network = request.get('network', record.get('network', 'auto'))
     if network not in NETWORKS:
         raise UserError('未知的网络路径。')
+    version = str(settings.get('version', 0))
+    if request.get('expected_hash', version) != version:
+        raise UserError('项目配置已更改。请刷新并确认地址和 Key 后再读取。')
+    key_action = request.get('key_action', 'keep')
+    if key_action not in ('replace', 'keep', 'pause', 'resume', 'default'):
+        raise UserError('无效的 Key 操作。')
+    if key_action == 'resume' and not record.get('key_paused'):
+        raise UserError('没有已暂停的项目 Key。请刷新后重试。')
+    paused = key_action == 'pause' or (key_action == 'keep' and bool(record.get('key_paused')))
+    use_saved = key_action == 'resume' or (key_action == 'keep' and record.get('has_key') and not paused)
     supplied_base = request.get('base_url')
     if supplied_base is None:
         supplied_base = record.get('base_url', '')
-    transient = dict(record)
-    transient['base_url'] = supplied_base or ''
-    if project.get('proxy_port'):
-        transient['proxy_port'] = project.get('proxy_port')
-    key_action = request.get('key_action', 'keep')
-    transient['key_paused'] = key_action == 'pause' or (key_action == 'keep' and bool(record.get('key_paused')))
-    route = resolve_connection(codex, transient, settings.get('port'),
-                               base_url=transient.get('base_url'), network=network)
-    connection = route['connection']
-    base = route['base_url']
-
+    override = '' if paused else validate_url(supplied_base or '')
+    connection = default_connection(codex)
+    default_base = provider_base(connection)
+    # Do not send a draft Key to a different default after CC Switch changes.
+    uses_default_key = key_action != 'replace' and not use_saved
+    if (not override or uses_default_key) and request.get('expected_default', default_base) != default_base:
+        raise UserError('默认接口已更改。请刷新并确认地址后再读取模型。')
+    if not override and not default_base:
+        if not mac:
+            raise UserError('当前服务器没有默认 Base URL。请先填写 Base URL，若没有默认认证也请填写 API Key，再点“读取模型”。')
+        raise UserError('本机没有默认 Base URL。请填写接口地址后再读取模型。')
+    base = effective_base(connection, {'base_url': override}, settings.get('port'))
     if key_action == 'replace':
         credential = str(request.get('key', '') or '').strip()
         if not credential or any(c.isspace() for c in credential):
             raise UserError('Key 不能为空或包含空白字符。')
-    elif key_action in ('default', 'pause'):
-        credential = original_key(codex, connection)
-    elif key_action == 'resume':
-        # apply() keeps a paused project's credential in the keychain while
-        # marking has_key false.  Resume must therefore look at both flags.
-        credential = (get_key(project['id'])
-                      if record.get('has_key') or record.get('key_paused')
-                      else original_key(codex, connection))
-    elif key_action == 'keep':
-        # A paused record is intentionally checked against the default route.
-        # This mirrors effective_base() and avoids using a credential that the
-        # gateway itself will not route while the project is paused.
-        if record.get('has_key') and not record.get('key_paused'):
-            credential = get_key(project['id'])
-        else:
-            credential = original_key(codex, connection)
+    elif use_saved:
+        credential = get_key(project['id'])
     else:
-        raise UserError('无效的 Key 操作。')
+        try:
+            credential = original_key(codex, connection)
+        except UserError:
+            if mac:
+                raise
+            if override:
+                raise UserError('当前服务器没有可用的默认 API Key。请在上方填写 API Key 后重试，无需先保存。') from None
+            raise UserError('当前服务器没有可用的默认认证。请填写 API Key，使用中转站时请同时填写 Base URL，再点“读取模型”。') from None
     if not credential:
-        raise UserError('未找到可读取的 API Key，请重新输入。')
+        raise UserError('未找到可读取的项目 API Key，请重新输入。')
+    proxy_port = project.get('proxy_port') or record.get('proxy_port') or 7897
 
     # ``upstream_request`` applies the provider's extra headers and the same
     # network path as chat/model validation.  GET /models has no request body.
     try:
         with upstream_request(base, '/models', credential, connection['provider'],
                               network, None, {'Accept': 'application/json'}, 12,
-                              proxy_port=int(transient.get('proxy_port', 7897) or 7897)) as response:
+                              proxy_port=int(proxy_port)) as response:
             if response.status != 200:
                 # Drain a small amount to release the connection, while never
                 # including the upstream body in a user-visible error.
@@ -99,7 +116,7 @@ def available_models(project, codex, directory, get_key, request=None, mac=False
                     response.read(4096)
                 except (OSError, ValueError):
                     pass
-                raise UserError(f'中转站返回 HTTP {response.status}，无法读取模型列表。')
+                raise catalogue_error(response.status)
             raw = response.read(MODEL_LIST_LIMIT + 1)
             if len(raw) > MODEL_LIST_LIMIT:
                 raise UserError('中转站模型列表过大，未返回模型。')
@@ -110,7 +127,7 @@ def available_models(project, codex, directory, get_key, request=None, mac=False
             exc.close()
         except (OSError, AttributeError):
             pass
-        raise UserError(f'中转站返回 HTTP {exc.code}，无法读取模型列表。') from None
+        raise catalogue_error(exc.code) from None
     except UserError:
         raise
     except (OSError, HTTPException, ValueError, TypeError, RecursionError):
@@ -190,13 +207,13 @@ def _systemd_user_service(directory, codex, source):
 
 def public_defaults(codex, directory):
     connection = default_connection(codex)
-    data, provider, name = connection['data'], connection['provider'], connection['name']
+    data, name = connection['data'], connection['name']
     settings = read_settings(directory)
     text, actual = read_config(Path(codex) / 'config.toml')
     enabled = actual.get('model_provider') == 'cpk_router' or HOST_BEGIN in text
     return {'base_url': '', 'has_key': False,
-            'default_base_url': provider.get('base_url', 'https://api.openai.com/v1' if name == 'openai' else ''),
-            'effective_base_url': provider.get('base_url', 'https://api.openai.com/v1' if name == 'openai' else ''),
+            'default_base_url': provider_base(connection),
+            'effective_base_url': provider_base(connection),
             'default_provider': name, 'default_source': connection['source'],
             'model': data.get('model', ''), 'default_model': data.get('model', ''),
             'enabled': enabled,
@@ -858,15 +875,13 @@ def apply(project, request, codex, directory, source, get_key, put_key, delete_k
                 raise UserError('项目模型已改变，请刷新后重新验证。')
             if request.get('expected_default_model', default_model) != default_model:
                 raise UserError('主机默认模型已改变，请刷新后重新验证。')
-            default_base = connection['provider'].get(
-                'base_url', 'https://api.openai.com/v1' if connection['name'] == 'openai' else '')
+            default_base = provider_base(connection)
             if request.get('expected_default', default_base) != default_base:
                 raise UserError('默认接口已改变，请刷新后重新验证。')
             if request['action'] == 'save' and service_version(directory) == 1 and (
                     network != 'auto' or (paused and base and base != default_base)):
                 raise UserError('当前分配服务需要更新后才能单独选择网络路径，原配置未变。')
-            target = resolve_connection(codex, record, settings.get('port'),
-                                        network=network)['base_url']
+            target = effective_base(connection, record, settings.get('port'))
             credential = (token if action == 'replace' else previous) if has_key else original_key(codex, connection)
             if not mac and network == 'auto':
                 inherit_proxy(source)
