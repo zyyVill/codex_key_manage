@@ -279,7 +279,10 @@ class SettingsTests(unittest.TestCase):
              patch.object(backend, 'remote_call') as remote, patch.object(backend, 'initialize_host') as local:
             data = backend.snapshot()
             remote.assert_not_called()
-            self.assertEqual(len(data['projects']), 1)
+            self.assertEqual(data['projects'], [])
+            self.assertNotIn('setup_hosts', data)
+            data['setup_hosts'] = backend.dispatch({'action': 'setup_hosts'})
+            self.assertEqual([h['count'] for h in data['setup_hosts']], [1, 0, 0])
             self.assertEqual([h['id'] for h in data['setup_hosts']], ['team', 'ops', 'alias'])
             self.assertEqual([h['name'] for h in data['setup_hosts']],
                              ['开发 · alice@dev.test', '开发 · bob@dev.test:2222', 'other-server'])
@@ -295,12 +298,64 @@ class SettingsTests(unittest.TestCase):
             with self.assertRaises(core.UserError):
                 backend.dispatch(request)
             state['codex-managed-remote-connections'] = []
-            self.assertFalse(backend.snapshot()['setup_hosts'])
+            self.assertFalse(backend.dispatch({'action': 'setup_hosts'}))
             for invalid in ('ops', '', 'local', None, []):
                 with self.assertRaises(core.UserError):
                     backend.dispatch({**request, 'host_id': invalid})
             remote.assert_called_once()
             local.assert_not_called()
+
+    def test_management_requires_success_for_this_connection(self):
+        host = {'hostId': 'one', 'hostname': 'alice@test', 'identity': '/tmp/test-key'}
+        second = {'hostId': 'two', 'hostname': 'bob@test'}
+        state = {'codex-managed-remote-connections': [host, second],
+                 'remote-projects': [{'id': 'a', 'hostId': 'one', 'remotePath': '/a'},
+                                     {'id': 'b', 'hostId': 'two', 'remotePath': '/b'}]}
+        request = {'action': 'initialize', 'host_id': 'one'}
+        with patch.object(backend, 'CODEX', self.codex), patch.object(backend, 'DATA', self.data), \
+             patch.object(backend, 'state_values', return_value=state), \
+             patch.object(backend, 'remote_call') as remote:
+            self.assertEqual(backend.snapshot()['projects'], [])
+            self.assertEqual(backend.snapshot()['empty_hosts'], [])
+            with self.assertRaises(core.UserError):
+                backend.dispatch({'action': 'inspect', 'id': core.identity('one', '/a')})
+            remote.assert_not_called()
+            remote.return_value = {'ok': False}
+            backend.dispatch(request)
+            self.assertEqual(backend.snapshot()['projects'], [])
+            remote.return_value = {'ok': True, 'service_running': True}
+            backend.dispatch(request)
+            self.assertEqual([p['path'] for p in backend.snapshot()['projects']], ['/a'])
+            self.assertTrue(backend.dispatch({'action': 'setup_hosts'})[0]['initialized'])
+            self.assertEqual(backend.registration_path('one').stat().st_mode & 0o777, 0o600)
+            host['displayName'] = 'Renamed'
+            state['remote-projects'] = []
+            self.assertEqual(backend.snapshot()['empty_hosts'], [{'id': 'one', 'name': 'Renamed'}])
+            state['remote-projects'] = [{'id': 'new', 'hostId': 'one', 'remotePath': '/new'}]
+            self.assertEqual([p['path'] for p in backend.snapshot()['projects']], ['/new'])
+            host['hostname'] = 'different@test'
+            self.assertEqual(backend.snapshot()['projects'], [])
+            self.assertEqual(remote.call_count, 2)
+            backend.dispatch({'action': 'verify_host', 'host_id': 'one', 'network': 'proxy7897'})
+            self.assertEqual(remote.call_args.args[1], {'action': 'verify_host'})
+            self.assertEqual(len(backend.snapshot()['projects']), 1)
+            state['codex-managed-remote-connections'] = []
+            self.assertEqual(backend.snapshot()['projects'], [])
+            self.assertEqual(backend.snapshot()['empty_hosts'], [])
+
+    def test_verify_existing_gateway_never_deploys_or_starts(self):
+        host = {'id': 'default:test', 'is_default': True, 'remote': True, 'path': ''}
+        request = {'action': 'verify_host', 'project': host}
+        with patch.object(remote_agent, 'directory', return_value=self.data), \
+             patch.object(remote_agent, 'is_running', side_effect=[False, True]), \
+             patch.object(remote_agent, 'start_service') as start, \
+             patch.object(remote_agent, 'restart_service') as restart:
+            with self.assertRaises(core.UserError):
+                remote_agent.handle_remote(request)
+            self.assertTrue(remote_agent.handle_remote(request)['ok'])
+            start.assert_not_called()
+            restart.assert_not_called()
+            self.assertFalse(self.data.exists())
 
     def test_zero_project_remote_worker_can_initialize(self):
         host = {'id': 'default:test', 'is_default': True, 'remote': True, 'path': ''}

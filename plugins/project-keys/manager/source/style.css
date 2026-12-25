@@ -221,6 +221,9 @@ body:has(#init-dialog[open]) { overflow: hidden; }
 #init-tunnel-row { margin: 15px 0 0; gap: 8px; align-items: center; line-height: 1.6; }
 #init-tunnel { margin: 0; accent-color: var(--text); }
 #init-scope { margin: 12px 0 0; font-size: 11px; }
+#init-verify { margin-top: 10px; font-size: 11px; color: var(--text); }
+.project.idle-host { cursor: default; }
+.project.idle-host:hover { background: transparent; }
 #init-status { margin-top: 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.6; font-weight: 500; }
 #init-status.running::before { content: ''; width: 12px; height: 12px; flex: none; border-radius: 50%; border: 1.5px solid var(--border); border-top-color: var(--text); animation: spin 1s linear infinite; }
 #init-status.failed, #initialization-result .failed > span:first-child { color: #c45242; }

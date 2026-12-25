@@ -87,7 +87,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not 0 < length <= 65536:
                 raise ValueError()
             request = json.loads(self.rfile.read(length))
-            if not isinstance(request, dict) or request.get('action') not in ('snapshot', 'mark_ssh_notice_seen', 'inspect', 'diagnose', 'models', 'repair', 'initialize', 'test', 'save', 'reset'):
+            if not isinstance(request, dict) or request.get('action') not in ('snapshot', 'setup_hosts', 'verify_host', 'mark_ssh_notice_seen', 'inspect', 'diagnose', 'models', 'repair', 'initialize', 'test', 'save', 'reset'):
                 raise ValueError()
         except (ValueError, TypeError):
             self.reply(400, {'ok': False, 'error': '请求格式无效。'}); return

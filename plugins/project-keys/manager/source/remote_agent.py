@@ -36,6 +36,11 @@ def handle_remote(payload):
         raise UserError('项目路径无效。')
     data = directory()
     codex = Path.home() / '.codex'
+    if payload['action'] == 'verify_host':
+        # Only check the existing gateway. Never bootstrap or restart a service here.
+        if not is_running(data):
+            raise UserError('未检测到运行中的项目网关。如需部署或启动，请点“开始初始化”。')
+        return {'ok': True, 'service_running': True}
     if payload['action'] == 'inspect':
         _, config = read_config(codex / 'config.toml')
         current_text, _ = read_config(codex / 'config.toml')

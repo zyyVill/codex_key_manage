@@ -85,7 +85,46 @@ def connection_revision(host):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:24]
 
 
-def setup_connections(hosts):
+def registration_path(host_id):
+    # Keep host IDs and addresses out of file names. One file per connection
+    # allows independent windows to register different servers concurrently.
+    return DATA / 'initialized-hosts' / hashlib.sha256(host_id.encode()).hexdigest()
+
+
+def is_initialized(host_id, host):
+    try:
+        return registration_path(host_id).read_text().strip() == connection_revision(host)
+    except (OSError, UnicodeError):
+        return False
+
+
+def register_result(project, result):
+    if isinstance(result, dict) and result.get('ok') is True:
+        path = registration_path(project['host'])
+        try:
+            DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            atomic_write(path, connection_revision(project['connection']) + '\n')
+        except OSError:
+            raise UserError('服务器已就绪，但本机未能保存记录。请检查目录权限后验证已有网关。') from None
+    return result
+
+
+def remote_entries(settings, hosts):
+    entries = {}
+    remote = settings.get('remote-projects')
+    for p in remote if isinstance(remote, list) else []:
+        if not isinstance(p, dict) or not isinstance(p.get('hostId'), str) or not p.get('id'):
+            continue
+        path = p.get('remotePath')
+        if isinstance(path, str) and path and p['hostId'] in hosts:
+            entries.setdefault((p['hostId'], path), p)
+    return entries
+
+
+def setup_connections(settings):
+    hosts = managed_hosts(settings)
+    counts = Counter(host_id for host_id, path in remote_entries(settings, hosts))
     # Only send picker metadata to the UI. Keep identity paths in the backend.
     names = Counter(host_name(h) for h in hosts.values())
     result, used = [], set()
@@ -101,13 +140,14 @@ def setup_connections(hosts):
             index += 1
             label = f'{name} · {index}'
         used.add(label)
-        result.append({'id': host_id, 'name': label, 'revision': connection_revision(host)})
+        result.append({'id': host_id, 'name': label, 'revision': connection_revision(host),
+                       'count': counts[host_id], 'initialized': is_initialized(host_id, host)})
     return result
 
 
 def projects(settings=None):
     settings = state_values() if settings is None else settings
-    hosts = managed_hosts(settings)
+    hosts = {key: host for key, host in managed_hosts(settings).items() if is_initialized(key, host)}
     order = settings.get('project-order', [])
     result = []
     # Current app-server projects supersede the pre-migration local JSON list.
@@ -134,16 +174,10 @@ def projects(settings=None):
             roots = p.get('rootPaths', [])
             if roots:
                 result.append({'codex_id': p['id'], 'name': p['name'], 'path': roots[0], 'roots': roots, 'host': 'local', 'host_name': '本机', 'remote': False})
-    remote = settings.get('remote-projects')
-    for p in remote if isinstance(remote, list) else []:
-        if not isinstance(p, dict) or not isinstance(p.get('hostId'), str) or not p.get('id') \
-                or not isinstance(p.get('remotePath'), str) or not p['remotePath']:
-            continue
-        host = hosts.get(p['hostId'])
-        if not host:
-            continue  # stale projects on deleted hosts are not current projects
-        result.append({'codex_id': p['id'], 'name': p.get('label') or Path(p['remotePath']).name,
-                       'path': p['remotePath'], 'roots': [p['remotePath']], 'host': p['hostId'],
+    for (host_id, path), p in remote_entries(settings, hosts).items():
+        host = hosts[host_id]
+        result.append({'codex_id': p['id'], 'name': p.get('label') or Path(path).name,
+                       'path': path, 'roots': [path], 'host': host_id,
                        'host_name': host_name(host), 'remote': True, 'connection': host})
     seen = set()
     for p in result:
@@ -341,6 +375,10 @@ def inspect(project):
 def snapshot():
     discovery = state_values()
     listing = all_projects(discovery)
+    active_hosts = {p['host'] for p in listing if p['remote']}
+    empty_hosts = [{'id': key, 'name': host_name(host)}
+                   for key, host in managed_hosts(discovery).items()
+                   if key not in active_hosts and is_initialized(key, host)]
     defaults = public_defaults(CODEX, DATA)
     settings = read_settings(DATA)
     active_ids = {p['id'] for p in listing}
@@ -365,7 +403,7 @@ def snapshot():
                 p['config'] = {'loaded': False, 'error': str(e)}
         p.pop('connection', None)
     return {'projects': listing, 'orphaned_projects': orphaned, 'host_initialization': True,
-            'setup_hosts': setup_connections(managed_hosts(discovery)),
+            'empty_hosts': empty_hosts,
             'ssh_notice_seen': (DATA / '.ssh-notice-seen').is_file(),
             'first_setup': not (DATA / 'settings.json').exists(),
             'default': {**defaults, 'base_url': defaults['effective_base_url'],
@@ -377,11 +415,15 @@ def dispatch(request):
     action = request.get('action')
     if action == 'snapshot':
         return snapshot()
+    if action == 'setup_hosts':
+        return setup_connections(state_values())
     if action == 'mark_ssh_notice_seen':
         DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
         atomic_write(DATA / '.ssh-notice-seen', '1\n')
         return {'seen': True}
-    if action == 'initialize':
+    if action in ('initialize', 'verify_host'):
+        if action == 'verify_host' and 'host_id' not in request:
+            raise UserError('请选择要验证的服务器。')
         # Resolve a trusted host from Codex, never from the editor draft.
         if 'host_id' in request:
             host_id = request['host_id']
@@ -394,13 +436,15 @@ def dispatch(request):
             host = {'id': 'default:' + host_id, 'host': host_id, 'is_default': True,
                     'name': host_name(connection), 'remote': True, 'path': '',
                     'connection': connection}
-            return remote_call(host, {'action': 'initialize',
-                                      'network': 'proxy7897' if request.get('network') == 'proxy7897' else 'auto'})
+            payload = {'action': action}
+            if action == 'initialize':
+                payload['network'] = 'proxy7897' if request.get('network') == 'proxy7897' else 'auto'
+            return register_result(host, remote_call(host, payload))
         # Older manager windows may still send a project id.
         if request.get('id'):
             project = get_project(request.get('id'))
             if project['remote']:
-                return remote_call(project, request)
+                return register_result(project, remote_call(project, request))
         else:
             project = {'id': 'default:local', 'name': '本机', 'path': '',
                        'is_default': True, 'remote': False}

@@ -35,7 +35,16 @@ context = vm.createContext(sandbox);
 function respond(payload) {
   requests.push(payload);
   let result;
-  if (payload.action === 'snapshot') result = structuredClone(state);
+  if (payload.action === 'snapshot') {
+    result = structuredClone(state);
+    delete result.setup_hosts;
+  } else if (payload.action === 'setup_hosts') return structuredClone(state.setup_hosts);
+  else if (payload.action === 'verify_host') {
+    const host = state.setup_hosts.find(h => h.id === payload.host_id);
+    host.initialized = true;
+    state.empty_hosts = [{ id: host.id, name: host.name }];
+    return { ok: true };
+  }
   else if (payload.action === 'mark_ssh_notice_seen') {
     state.ssh_notice_seen = true;
     return { seen: true };
@@ -87,7 +96,7 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
   assert.equal(el('init-dialog').open, true);
   assert.equal(el('init-title').textContent, '欢迎使用 Project Keys');
   assert.equal(el('init-cancel').textContent, '稍后设置');
-  assert.equal(requests.some(r => r.action !== 'snapshot'), false);
+  assert.ok(requests.every(r => ['snapshot', 'setup_hosts'].includes(r.action)));
   el('init-cancel').events.click();
   await vm.runInContext('setupOffered = false; refresh()', context);
   assert.equal(el('init-dialog').open, false, 'dismissal persists on next launch');
@@ -221,7 +230,7 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
   el('clear-key').events.click();
   await el('form').events.submit({ preventDefault() {} });
   assert.equal(requests.at(-1).key_action, 'default');
-  state.setup_hosts.push({ id: 'host-1', name: 'demo', revision: 'v1' });
+  state.setup_hosts.push({ id: 'host-1', name: 'demo', revision: 'v1', count: 2, initialized: true });
   state.projects.push({ id: 'remote', name: '远程', host: 'host-1', host_name: 'demo', path: '/tmp/b', remote: true, config: structuredClone(base) });
   await vm.runInContext('refresh()', context);
   await el('projects').children[1].events.click();
@@ -245,30 +254,38 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
   assert.equal(el('shared-host').hidden, true, 'a new session reads the saved flag');
   assert.equal(requests.filter(r => r.action === 'mark_ssh_notice_seen').length, 1);
   el('model').value = 'draft-model'; el('model').events.input();
-  el('initialize').events.click();
+  await el('initialize').events.click();
+  assert.equal(el('init-verify').hidden, true);
   assert.equal(el('init-host').children.length, 2, 'one entry for each host');
   assert.equal(el('init-host').value, 'host-1');
   assert.equal(el('initialization-result').hidden, true, 'no results from the Mac appear on a server');
   assert.equal(el('init-tunnel-row').hidden, false);
   el('init-tunnel').checked = true;
   await el('init-run').events.click();
-  assert.deepEqual(JSON.parse(JSON.stringify(requests.at(-1))), { action: 'initialize', host_id: 'host-1', host_revision: 'v1', network: 'proxy7897' });
+  assert.deepEqual(JSON.parse(JSON.stringify(requests.filter(r => r.action === 'initialize').at(-1))), { action: 'initialize', host_id: 'host-1', host_revision: 'v1', network: 'proxy7897' });
   assert.equal(el('model').value, 'draft-model');
   const picker = el('init-host');
   const beforePoll = requests.length;
   el('init-tunnel').checked = false;
-  state.setup_hosts.push({ id: 'host-2', name: '备用', revision: 'v2' });
+  state.setup_hosts.push({ id: 'host-2', name: '备用', revision: 'v2', count: 0, initialized: false });
   await vm.runInContext('refresh()', context);
   assert.equal(picker.children.length, 3);
-  assert.equal(picker.children[1].textContent, '服务器 · demo（2 个项目）');
+  assert.equal(picker.children[1].textContent, '服务器 · demo（2 个项目） · 已加入');
   assert.equal(picker.children[2].textContent, '服务器 · 备用（0 个项目）');
   assert.equal(picker.value, 'host-1');
   assert.equal(el('init-tunnel').checked, false);
   picker.value = 'host-2'; picker.events.change();
-  assert.equal(requests.slice(beforePoll).some(r => r.action !== 'snapshot'), false);
-  await el('init-run').events.click();
-  assert.deepEqual(JSON.parse(JSON.stringify(requests.at(-1))),
-    { action: 'initialize', host_id: 'host-2', host_revision: 'v2' });
+  assert.ok(requests.slice(beforePoll).every(r => ['snapshot', 'setup_hosts'].includes(r.action)));
+  assert.equal(el('projects').children.length, 3, 'unregistered connection does not appear in sidebar');
+  assert.equal(el('init-verify').hidden, false);
+  await el('init-verify').events.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(requests.find(r => r.action === 'verify_host'))),
+    { action: 'verify_host', host_id: 'host-2', host_revision: 'v2' });
+  assert.equal(el('init-verify').hidden, true);
+  assert.equal(el('projects').children.length, 4);
+  assert.equal(el('project-count').textContent, '3', 'zero-project server is not counted as a project');
+  assert.equal(el('projects').children[3].children[1].children[1].textContent, '已初始化 · 暂无项目');
+  state.empty_hosts = [];
   state.setup_hosts[1].revision = 'v3';
   await vm.runInContext('refresh()', context);
   assert.equal(picker.value, '', 'changed SSH target requires explicit reselection');

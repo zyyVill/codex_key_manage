@@ -63,7 +63,17 @@ function renderList() {
     copy.append(name, subtitle); const dot = document.createElement('span'); dot.className = 'project-dot';
     row.append(icon, copy, dot); row.addEventListener('click', () => select(p)); target.append(row);
   }
-  if (!rows.length) { const empty = document.createElement('div'); empty.className = 'no-results'; empty.textContent = '没有匹配的项目'; target.append(empty); }
+  // Registered servers with no projects are informational, never dummy projects.
+  for (const host of data.empty_hosts || []) {
+    if (filter === 'local' || !host.name.toLowerCase().includes(q)) continue;
+    const row = document.createElement('div'); row.className = 'project idle-host';
+    const icon = document.createElement('span'); icon.className = 'project-icon'; icon.textContent = '⇄';
+    const copy = document.createElement('span'); copy.className = 'project-copy';
+    const name = document.createElement('strong'); name.textContent = host.name;
+    const subtitle = document.createElement('small'); subtitle.textContent = '已初始化 · 暂无项目';
+    copy.append(name, subtitle); row.append(icon, copy); target.append(row);
+  }
+  if (!target.children.length) { const empty = document.createElement('div'); empty.className = 'no-results'; empty.textContent = '没有匹配的项目'; target.append(empty); }
 }
 function renderAudit() {
   const rows = data.orphaned_projects || [];
@@ -291,7 +301,7 @@ async function refresh(manual = false) {
     const fresh = await rpc({ action: 'snapshot' });
     if (busy) return;
     data = fresh; renderList(); renderAudit();
-    if (setupDialog.open) syncSetupHosts();
+    if (setupDialog.open) await loadSetupHosts();
     else offerSetup();
     $('sync-label').textContent = '已同步 · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
     if (!selected && data.projects.length) {
@@ -402,7 +412,7 @@ function renderStages(stages, target = 'diagnostic') {
 const setupDialog = $('init-dialog');
 const setupResults = new Map();
 let initializing = false;
-let setupOffered = false;
+let setupOffered = false, welcomeSetup = false;
 function offerSetup() {
   if (setupOffered || !data.first_setup || dirty || busy || setupDialog.open) return;
   setupOffered = true;
@@ -410,9 +420,7 @@ function offerSetup() {
     if (localStorage.getItem('cpk-setup-offered')) return;
     localStorage.setItem('cpk-setup-offered', '1');
   } catch (_) { /* Private web views still get one guide per session. */ }
-  openSetup();
-  $('init-title').textContent = '欢迎使用 Project Keys';
-  $('init-cancel').textContent = '稍后设置';
+  openSetup(true);
 }
 function showSetupState(state) {
   const status = $('init-status');
@@ -420,12 +428,15 @@ function showSetupState(state) {
   status.textContent = state?.message || '';
   status.hidden = !state;
   renderStages(state?.stages || [], 'initialization-result');
-  $('init-run').textContent = initializing ? '初始化中…' : state ? '重新初始化' : '开始初始化';
-  $('init-cancel').textContent = state ? '关闭' : '取消';
+  const known = setupHosts.get($('init-host').value)?.initialized;
+  $('init-run').textContent = initializing ? (state?.verifying ? '验证中…' : '初始化中…')
+    : known || state?.kind === 'passed' ? '重新初始化' : '开始初始化';
+  $('init-cancel').textContent = state ? '关闭' : welcomeSetup ? '稍后设置' : '取消';
 }
 function updateSetupTarget() {
   const host = $('init-host').value;
   $('init-run').disabled = !host;
+  $('init-verify').hidden = !host || host === 'local' || !!setupHosts.get(host)?.initialized;
   if (!host) {
     $('init-tunnel-row').hidden = true;
     $('init-tunnel').checked = false;
@@ -438,30 +449,44 @@ function updateSetupTarget() {
   const saved = setupResults.get(host);
   $('init-tunnel').checked = remote && !!saved?.tunnel;
   $('init-scope').textContent = remote
-    ? '通过 SSH 检查环境并部署网关。升级可能重启网关，建议等当前回复结束后再操作。'
+    ? '初始化会通过 SSH 部署或更新网关，可能重启服务。' +
+      ($('init-verify').hidden ? '' : '如果已经部署，可只验证已有网关，无需重启。')
     : '检查运行环境、Codex 配置和代理端口，按需启动本机网关。';
   showSetupState(saved);
 }
 let setupHosts = new Map();
-function syncSetupHosts(opening = false) {
+let setupLoad = 0;
+async function loadSetupHosts(opening = false) {
   const picker = $('init-host');
-  const hosts = new Map([['local', { name: '本机 Mac', count: 0 }]]);
-  for (const host of data.setup_hosts || []) {
-    hosts.set(host.id, { name: '服务器 · ' + host.name, count: 0, revision: host.revision });
+  if (!opening && picker.disabled) return;
+  const token = ++setupLoad;
+  let connections;
+  try {
+    connections = await rpc({ action: 'setup_hosts' });
+    if (!Array.isArray(connections)) throw new Error();
+  } catch (_) {
+    if (token !== setupLoad || !setupDialog.open || initializing) return;
+    picker.replaceChildren(hostOption('读取失败，请关闭后重试', ''));
+    picker.value = '';
+    picker.disabled = true;
+    updateSetupTarget();
+    $('init-scope').textContent = '无法读取连接列表，请检查 Codex 状态或重新打开新版管理器。';
+    setupHosts.clear();
+    return;
   }
-  for (const p of data.projects) {
-    const id = p.remote ? p.host : 'local';
-    if (!id || p.is_default) continue;
-    // Older backends only provide project-linked connections.
-    if (!data.setup_hosts && !hosts.has(id)) hosts.set(id, { name: '服务器 · ' + p.host_name, count: 0 });
-    if (hosts.has(id)) hosts.get(id).count++;
+  if (token !== setupLoad || !setupDialog.open || initializing) return;
+  const hosts = new Map([['local', { name: '本机 Mac', count: data.projects.filter(p => !p.remote && !p.is_default).length }]]);
+  for (const host of connections) {
+    hosts.set(host.id, { name: '服务器 · ' + host.name, count: host.count, revision: host.revision, initialized: host.initialized });
   }
+  picker.disabled = false;
   if (!opening && JSON.stringify([...hosts]) === JSON.stringify([...setupHosts])) return;
   for (const [id, previous] of setupHosts) {
     if (!hosts.has(id) || hosts.get(id).revision !== previous.revision) setupResults.delete(id);
   }
   const current = opening ? (selected?.remote ? selected.host : 'local') : picker.value;
   const valid = hosts.has(current) && (opening || setupHosts.get(current)?.revision === hosts.get(current).revision);
+  const changedStatus = hosts.get(current)?.initialized !== setupHosts.get(current)?.initialized;
   setupHosts = hosts;
   picker.replaceChildren();
   if (!valid) {
@@ -469,27 +494,37 @@ function syncSetupHosts(opening = false) {
     prompt.disabled = true;
     picker.append(prompt);
   }
-  for (const [id, host] of hosts) picker.append(hostOption(host.name + '（' + host.count + ' 个项目）', id));
+  for (const [id, host] of hosts) {
+    const status = host.initialized ? ' · 已加入' : '';
+    picker.append(hostOption(host.name + '（' + host.count + ' 个项目）' + status, id));
+  }
   picker.value = valid ? current : '';
   // Refreshing counts must not clear the tunnel checkbox or the last result.
-  if (opening || !valid) updateSetupTarget();
+  if (opening || !valid || changedStatus) updateSetupTarget();
 }
-function openSetup() {
+function openSetup(welcome = false) {
   if (busy || setupDialog.open) return;
-  $('init-title').textContent = '初始化环境';
-  syncSetupHosts(true);
+  welcomeSetup = welcome;
+  $('init-title').textContent = welcome ? '欢迎使用 Project Keys' : '初始化环境';
+  $('init-host').replaceChildren(hostOption('正在读取主机…', ''));
+  $('init-host').value = '';
+  $('init-host').disabled = true;
+  updateSetupTarget();
+  $('init-scope').textContent = '正在读取 Codex 保存的连接…';
   setupDialog.showModal();
+  return loadSetupHosts(true);
 }
 function closeSetup() {
   if (!initializing) setupDialog.close();
 }
-async function initializeEnvironment() {
+async function initializeEnvironment(verify = false) {
   if (busy || !setupDialog.open || initializing) return;
   const host = $('init-host').value;
   if (!host || !setupHosts.has(host)) return;
   const remote = host !== 'local';
-  const tunnel = remote && $('init-tunnel').checked;
-  const request = { action: 'initialize' };
+  if (verify && (!remote || $('init-verify').hidden)) return;
+  const tunnel = !verify && remote && $('init-tunnel').checked;
+  const request = { action: verify ? 'verify_host' : 'initialize' };
   if (remote) {
     // A stale panel backend would otherwise interpret a host-only call as local.
     if (!data.host_initialization) {
@@ -501,16 +536,17 @@ async function initializeEnvironment() {
     if (revision) request.host_revision = revision;
     if (tunnel) request.network = 'proxy7897';
   }
+  setupLoad++;
   initializing = true;
   setBusy(true);
-  const controls = ['init-close', 'init-cancel', 'init-host', 'init-run', 'init-tunnel'];
+  const controls = ['init-close', 'init-cancel', 'init-host', 'init-run', 'init-tunnel', 'init-verify'];
   for (const id of controls) $(id).disabled = true;
-  showSetupState({ kind: 'running', message: remote ? '正在连接服务器并检查网关…' : '正在检查本机环境并启动网关…' });
+  showSetupState({ kind: 'running', verifying: verify, message: verify ? '正在通过 SSH 验证已有网关…' : remote ? '正在连接服务器并检查网关…' : '正在检查本机环境并启动网关…' });
   let state;
   try {
     const result = await rpc(request);
     state = { kind: result.ok ? 'passed' : 'failed', tunnel,
-      message: result.ok ? '初始化完成' : '初始化未完成，请检查下方提示',
+      message: result.ok ? (verify ? '已有网关验证成功，已加入管理列表' : '初始化完成') : '初始化未完成，请检查下方提示',
       stages: Array.isArray(result.stages) ? result.stages : [] };
   } catch (e) {
     state = { kind: 'failed', message: e.message, tunnel };
@@ -524,8 +560,7 @@ async function initializeEnvironment() {
   $('init-cancel').focus();
   if (state.kind === 'passed') {
     if (remote) for (const p of data.projects) if (p.host === host) remoteCache.delete(p.id);
-    if (!dirty && remote && selected?.host === host) await refresh(true);
-    else if (!remote) await refresh();
+    await refresh();
   }
 }
 async function diagnose() {
@@ -562,14 +597,18 @@ async function repair() {
 $('form').addEventListener('submit', event => { event.preventDefault(); return validate('save'); });
 $('test').addEventListener('click', () => validate('test'));
 $('model-refresh').addEventListener('click', readModels);
-$('initialize').addEventListener('click', openSetup);
+$('initialize').addEventListener('click', () => openSetup());
 $('init-host').addEventListener('change', updateSetupTarget);
 $('init-tunnel').addEventListener('change', () => showSetupState(null));
 $('init-close').addEventListener('click', closeSetup);
 $('init-cancel').addEventListener('click', closeSetup);
-$('init-run').addEventListener('click', initializeEnvironment);
+$('init-run').addEventListener('click', () => initializeEnvironment());
+$('init-verify').addEventListener('click', () => initializeEnvironment(true));
 setupDialog.addEventListener('cancel', event => { if (initializing) event.preventDefault(); });
-setupDialog.addEventListener('close', () => $('initialize').focus());
+setupDialog.addEventListener('close', () => {
+  setupLoad++;
+  $('initialize').focus();
+});
 $('diagnose').addEventListener('click', diagnose);
 $('repair').addEventListener('click', repair);
 $('toggle-key').addEventListener('click', () => {
