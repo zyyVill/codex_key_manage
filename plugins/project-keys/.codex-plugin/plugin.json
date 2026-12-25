@@ -1,6 +1,6 @@
 {
   "name": "project-keys",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "在 macOS 上按项目管理 Codex 的 API Key、模型和网络路径，支持本机和 SSH 服务器。",
   "author": {"name": "zyyVill", "url": "https://github.com/zyyVill"},
   "license": "Private",

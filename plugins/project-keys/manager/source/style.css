@@ -67,10 +67,24 @@ label { display: flex; gap: 9px; font-size: 12px; font-weight: 500; margin-botto
 label span { font-size: 10px; color: var(--faint); font-weight: 400; }
 .field input { height: 41px; width: 100%; border: 1px solid var(--border); border-radius: 7px; padding: 0 12px; background: var(--field); color: var(--text); font-size: 12px; }
 .model-controls { display: flex; gap: 8px; align-items: center; }
-.model-controls input { flex: 1; min-width: 0; }
-.model-controls button { height: 41px; padding: 0 13px; border-radius: 7px; font-size: 11px; white-space: nowrap; }
-.model-picker { margin-top: 8px; }
-.model-picker select { height: 34px; width: 100%; border: 1px solid var(--border); border-radius: 7px; padding: 0 10px; background: var(--field); color: var(--text); font-size: 11px; }
+.model-combo { flex: 1; min-width: 0; position: relative; }
+.model-combo input { padding-right: 39px; }
+#model-refresh { height: 41px; padding: 0 13px; border-radius: 7px; font-size: 11px; white-space: nowrap; }
+#model-toggle { position: absolute; right: 3px; top: 3px; width: 35px; height: 35px; border: 0;
+  background: transparent; display: grid; place-items: center; border-radius: 5px; color: var(--muted); }
+#model-toggle:hover { color: var(--text); background: var(--hover); }
+#model[aria-expanded="true"] + #model-toggle svg { transform: rotate(180deg); }
+#model-picker { position: absolute; z-index: 4; top: calc(100% + 6px); left: 0; right: 0;
+  max-height: min(230px, 34vh); overflow-y: auto; overscroll-behavior: contain;
+  padding: 4px; border-radius: 9px; border: 1px solid var(--border); color: var(--text);
+  background: var(--field); box-shadow: 0 5px 18px #00000014, 0 1px 4px #0000000a; }
+#model-picker.above { top: auto; bottom: calc(100% + 6px); }
+#model-picker [role="option"] { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  cursor: pointer; padding: 8px 10px; border-radius: 5px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+#model-picker [aria-selected="true"]::after { content: '✓'; }
+#model-picker .active { background: var(--selected); }
+#model-picker [role="option"]:hover { background: var(--hover); }
+#model-picker .inherit { color: var(--muted); }
 .field input::placeholder { color: var(--faint); font-size: 11px; }
 .key-input { position: relative; }
 .key-input input { padding-right: 60px; font-family: ui-monospace, Menlo, monospace; }

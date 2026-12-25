@@ -6,7 +6,11 @@ class Element {
   addEventListener(name, fn) { this.events[name] = fn; }
   append(...items) { this.children.push(...items); }
   replaceChildren(...items) { this.children = items; }
-  setAttribute() {}
+  setAttribute(key, value) { this[key] = value; }
+  removeAttribute(key) { delete this[key]; }
+  scrollIntoView() {}
+  select() {}
+  getBoundingClientRect() { return { top: 200, bottom: 241 }; }
   focus() {}
   showModal() { this.open = true; }
   close() { this.open = false; this.events.close?.(); }
@@ -114,7 +118,10 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
   assert.equal(el('init-dialog').open, false);
   await el('model-refresh').events.click();
   assert.equal(requests.at(-1).action, 'models');
-  assert.equal(el('model-select').children.length, 3, 'model picker includes a placeholder and model choices');
+  assert.ok(!html.includes('id="model-select"'), 'there is no second model field');
+  assert.equal(el('model-picker').children.length, 3, 'default and two model choices');
+  assert.equal(el('model-toggle').hidden, false);
+  assert.equal(el('model')['aria-expanded'], 'true');
   assert.equal(el('model-picker').hidden, false, 'model picker appears after reading models');
   await vm.runInContext('refresh()', context);
   assert.equal(el('model-picker').hidden, false, 'polling preserves model results');
@@ -123,16 +130,57 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
   await vm.runInContext('refresh()', context);
   assert.equal(el('audit').hidden, false);
   assert.match(el('audit-list').children[0].textContent, /旧项目 · 独立 Key 已暂停/);
-  el('model-select').value = 'gpt-6.3-astra'; el('model-select').events.change();
-  assert.equal(el('model').value, 'gpt-6.3-astra');
-  // Manual entry remains supported alongside the visible picker.
-  el('model').value = 'custom-model'; el('model').events.input();
-  assert.equal(el('model').value, 'custom-model');
-  assert.equal(el('model-select').value, '', 'manual input clears an obsolete selection');
-  assert.equal(el('model-picker').hidden, false);
-  el('model').value = 'gpt-6.3-astra'; el('model').events.input();
+  const modelField = el('model'), menu = el('model-picker');
+  const typeModel = text => { modelField.value = text; modelField.events.input(); };
+  const press = (key, isComposing = false) => {
+    let prevented = false;
+    modelField.events.keydown({ key, isComposing, preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  const beforeSearch = requests.length;
+  typeModel('6.3-As');
+  assert.deepEqual(Array.from(menu.children, row => row.textContent), ['gpt-6.3-astra']);
+  assert.equal(press('Enter', true), false, 'IME confirmation is not a model selection');
+  assert.equal(press('Enter'), true);
+  assert.equal(modelField.value, 'gpt-6.3-astra');
+  assert.equal(el('test-model').textContent, 'gpt-6.3-astra');
+  assert.equal(menu.hidden, true);
+  assert.equal(modelField['aria-expanded'], 'false');
+  el('model-toggle').events.click();
+  assert.equal(menu.children.length, 3, 'reopen the whole catalogue without filtering the selection');
+  typeModel('astra');
+  assert.equal(menu.children.length, 2);
+  press('ArrowDown'); press('ArrowUp'); press('Enter');
+  assert.equal(modelField.value, 'gpt-6.2-astra');
+  typeModel('6.3');
+  press('Escape');
+  assert.equal(modelField.value, 'gpt-6.2-astra', 'escape restores the previous choice');
+  typeModel('gpt-6');
+  modelField.events.blur();
+  assert.equal(modelField.value, 'gpt-6.2-astra', 'partial search should not become a model');
+  typeModel('no-such-model');
+  modelField.events.blur();
+  assert.equal(modelField.value, 'gpt-6.2-astra', 'unmatched searches require explicit custom selection');
+  typeModel('custom-model');
+  assert.equal(menu.children.length, 1);
+  assert.match(menu.children[0].textContent, /自定义模型/);
+  press('Enter');
+  assert.equal(modelField.value, 'custom-model');
+  typeModel('');
+  modelField.events.blur();
+  assert.equal(modelField.value, '');
+  assert.equal(el('test-model').textContent, 'test-model');
+  modelField.events.click();
+  menu.children[2].events.click();
+  assert.equal(modelField.value, 'gpt-6.3-astra');
+  assert.equal(menu.hidden, true);
+  assert.equal(requests.length, beforeSearch, 'search, selection and Enter do not call the network or save');
   el('base-url').value = 'https://draft.test/v1'; el('base-url').events.input();
   assert.equal(el('model-picker').hidden, true, 'URL change invalidates catalogue');
+  assert.equal(el('model-toggle').hidden, true);
+  typeModel('manual-model');
+  assert.equal(menu.hidden, true);
+  typeModel('gpt-6.3-astra');
   await el('diagnose').events.click();
   assert.equal(requests.at(-1).action, 'diagnose');
   assert.equal(el('repair').hidden, false, 'repair appears after failed diagnosis');

@@ -1,4 +1,4 @@
-# ⌘ Codex Project Keys 1.6.1
+# ⌘ Codex Project Keys 1.6.2
 
 给 Mac 和 SSH 服务器上的 Codex 项目分别指定 API Key、模型、Base URL 和网络路径。同一主机共用一个网关，每个项目只填写需要单独设置的字段。其余字段沿用所在主机的默认配置。
 

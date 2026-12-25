@@ -42,7 +42,7 @@ function notice(text, kind = '') {
 function setBusy(value) {
   busy = value;
   $('initialize').disabled = value;
-  for (const id of ['save', 'reset', 'test', 'diagnose', 'repair', 'model-refresh', 'model-select', 'model', 'api-key', 'network', 'toggle-key', 'clear-key', 'key-visibility'])
+  for (const id of ['save', 'reset', 'test', 'diagnose', 'repair', 'model-refresh', 'model-toggle', 'model', 'api-key', 'network', 'toggle-key', 'clear-key', 'key-visibility'])
     $(id).disabled = value || !loaded?.loaded || !loaded?.exists;
   $('base-url').disabled = $('api-key').disabled || isPaused();
 }
@@ -111,36 +111,131 @@ function effective() {
   $('dirty-label').textContent = dirty ? '有未保存的更改' : '';
   renderDefaults();
 }
-function modelOption(label, value) {
+function hostOption(label, value) {
   const option = document.createElement('option');
   option.textContent = label; option.value = value;
   return option;
 }
+const modelInput = $('model'), modelMenu = $('model-picker'), modelToggle = $('model-toggle');
+// A search fragment is temporary. Only a chosen or manually entered model goes to validation.
+let catalogue = [], shownModels = [], activeModel = -1, draftModel = '', catalogueHint = '';
+function closeModels() {
+  modelMenu.hidden = true;
+  modelInput.setAttribute('aria-expanded', 'false');
+  modelInput.removeAttribute('aria-activedescendant');
+  modelInput.value = draftModel;
+  activeModel = -1;
+}
 function resetModelChoices() {
-  $('model-picker').hidden = true;
-  $('model-select').replaceChildren();
-  $('model-select').value = '';
+  closeModels();
+  catalogue = []; shownModels = [];
+  modelToggle.hidden = true;
+  modelInput.placeholder = loaded?.default_model ? '留空，使用 ' + loaded.default_model : '留空，使用默认模型';
+  if (catalogueHint) $('model-hint').textContent = catalogueHint;
+  catalogueHint = '';
+  modelMenu.replaceChildren();
 }
-function setModelChoices(models) {
-  const select = $('model-select');
-  select.replaceChildren();
-  const placeholder = modelOption('从列表选择模型…', '');
-  placeholder.disabled = true;
-  select.append(placeholder);
-  for (const model of models) {
-    select.append(modelOption(model, model));
+function commitModel(value) {
+  const changed = value !== draftModel;
+  draftModel = value;
+  closeModels();
+  if (!changed) return;
+  catalogueHint = '';
+  dirty = true;
+  $('model-hint').textContent = value ? '保存后本项目使用指定模型。清空后恢复默认模型。' : '将使用主机默认模型。';
+  $('test-model').textContent = value || loaded?.default_model || loaded?.model || '未设置';
+  notice(''); effective();
+}
+function highlightModel(index) {
+  modelMenu.children[activeModel]?.classList.toggle('active', false);
+  activeModel = index;
+  const row = modelMenu.children[index];
+  if (!row) return modelInput.removeAttribute('aria-activedescendant');
+  row.classList.toggle('active', true);
+  modelInput.setAttribute('aria-activedescendant', row.id);
+  row.scrollIntoView({ block: 'nearest' });
+}
+function showModels(searching = false) {
+  if (!catalogue.length || busy) return;
+  const text = searching ? modelInput.value.trim() : '';
+  const query = text.toLowerCase();
+  shownModels = query ? catalogue.filter(name => name.toLowerCase().includes(query)) : ['', ...catalogue];
+  const custom = !shownModels.length;
+  if (custom) shownModels.push(text);
+  const rows = shownModels.map((name, index) => {
+    const row = document.createElement('div');
+    row.id = 'model-option-' + index;
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(name === draftModel));
+    row.classList.toggle('inherit', !name);
+    row.textContent = !name ? '使用默认模型' + (loaded?.default_model ? ' · ' + loaded.default_model : '')
+      : custom ? '使用自定义模型「' + name + '」' : name;
+    row.addEventListener('click', () => { commitModel(name); modelInput.focus(); });
+    return row;
+  });
+  modelMenu.replaceChildren(...rows);
+  modelMenu.hidden = false;
+  modelInput.setAttribute('aria-expanded', 'true');
+  const rect = modelInput.getBoundingClientRect();
+  const below = window.innerHeight - rect.bottom;
+  modelMenu.classList.toggle('above', below < modelMenu.offsetHeight + 12 && rect.top > below);
+  modelMenu.scrollTop = 0;
+  const target = searching ? query : draftModel.toLowerCase();
+  const exact = shownModels.findIndex(name => name.toLowerCase() === target);
+  highlightModel(exact >= 0 ? exact : query ? 0 : -1);
+}
+function openModels() {
+  if (!catalogue.length || busy) return;
+  modelInput.focus();
+  modelInput.select();
+  showModels();
+}
+function finishModelSearch() {
+  if (modelMenu.hidden) return;
+  const text = modelInput.value.trim();
+  const exact = catalogue.find(name => name.toLowerCase() === text.toLowerCase());
+  if (!text || exact) commitModel(exact || '');
+  else closeModels();
+}
+modelToggle.addEventListener('mousedown', event => event.preventDefault());
+modelMenu.addEventListener('mousedown', event => event.preventDefault());
+modelToggle.addEventListener('click', () => modelMenu.hidden ? openModels() : closeModels());
+modelInput.addEventListener('click', () => { if (modelMenu.hidden) openModels(); });
+modelInput.addEventListener('blur', finishModelSearch);
+modelInput.addEventListener('input', () => {
+  if (catalogue.length) showModels(true);
+  else commitModel(modelInput.value);
+});
+modelInput.addEventListener('keydown', event => {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (!catalogue.length) {
+    if (event.key === 'Enter') event.preventDefault();
+    return;
   }
-  select.value = models.includes($('model').value.trim()) ? $('model').value.trim() : '';
-  $('model-picker').hidden = models.length === 0;
-}
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    if (modelMenu.hidden) {
+      openModels();
+      if (activeModel < 0) highlightModel(event.key === 'ArrowDown' ? 0 : shownModels.length - 1);
+      return;
+    }
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    highlightModel(Math.max(0, Math.min(shownModels.length - 1, activeModel + delta)));
+  } else if (event.key === 'Escape' && !modelMenu.hidden) {
+    event.preventDefault(); closeModels(); modelInput.select();
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    if (!modelMenu.hidden && activeModel >= 0) commitModel(shownModels[activeModel]);
+    else closeModels();
+  }
+});
 
 function populate(config) {
   loaded = config; dirty = false; keyMode = 'keep';
   resetModelChoices();
   $('repair').hidden = true; $('diagnostic').hidden = true;
   $('base-url').value = config.base_url || ''; $('api-key').value = ''; $('api-key').type = 'password';
-  $('model').value = config.model_override || '';
-  $('model').placeholder = config.default_model ? '留空，使用 ' + config.default_model : '留空，使用默认模型';
+  draftModel = modelInput.value = config.model_override || '';
   $('model-hint').textContent = config.model_override ? '本项目使用独立模型。清空后恢复默认模型。' : '当前继承主机默认模型。';
   $('key-visibility').textContent = '显示';
   $('api-key').placeholder = config.has_key || config.key_paused ? '已保存独立 Key' : '留空，使用默认 Key';
@@ -230,7 +325,7 @@ async function validate(action) {
   const id = selected.id;
   const key = $('api-key').value.trim();
   const key_action = keyAction();
-  const model = $('model').value.trim();
+  const model = draftModel.trim();
   const base_url = $('base-url').value.trim();
   if (action === 'save' && key_action === 'default' && (loaded.has_key || loaded.key_paused)
       && !confirm('确认删除独立 Key 并改用默认 Key 计费？')) return;
@@ -257,7 +352,7 @@ async function readModels() {
   const id = selected.id;
   const key = $('api-key').value.trim();
   const key_action = keyAction();
-  const model = $('model').value.trim();
+  const model = draftModel.trim();
   const base_url = $('base-url').value.trim();
   if (key_action === 'default' && base_url && base_url !== loaded.default_base_url
       && !confirm('将使用主机默认 Key 请求 ' + base_url + '，确认信任此地址？')) return;
@@ -269,16 +364,21 @@ async function readModels() {
       expected_default: loaded.default_base_url });
     if (selected?.id !== id) return;
     const models = Array.isArray(result?.models) ? result.models.filter(item => typeof item === 'string') : [];
-    setModelChoices(models);
-    if (!models.length) {
+    catalogue = [...new Set(models.filter(Boolean))];
+    if (!catalogue.length) {
       notice('中转站没有返回可用模型。可以继续手动输入模型。', 'warn');
       return;
     }
-    notice('已读取 ' + models.length + ' 个模型，请从下拉框选择。');
+    notice('');
+    modelToggle.hidden = false;
+    modelInput.placeholder = '输入名称搜索 · ' + modelInput.placeholder;
+    catalogueHint = $('model-hint').textContent;
+    $('model-hint').textContent = '已读取 ' + catalogue.length + ' 个模型，输入名称即可搜索。';
   } catch (e) {
     if (selected?.id === id) notice(e.message, 'error');
   } finally {
     setBusy(false);
+    if (selected?.id === id && catalogue.length) openModels();
   }
 }
 
@@ -345,7 +445,7 @@ function openSetup() {
   }
   const picker = $('init-host');
   picker.replaceChildren();
-  for (const [id, host] of hosts) picker.append(modelOption(host.name + '（' + host.count + ' 个项目）', id));
+  for (const [id, host] of hosts) picker.append(hostOption(host.name + '（' + host.count + ' 个项目）', id));
   picker.value = selected?.remote && hosts.has(selected.host) ? selected.host : 'local';
   updateSetupTarget();
   setupDialog.showModal();
@@ -437,13 +537,6 @@ $('init-cancel').addEventListener('click', closeSetup);
 $('init-run').addEventListener('click', initializeEnvironment);
 setupDialog.addEventListener('cancel', event => { if (initializing) event.preventDefault(); });
 setupDialog.addEventListener('close', () => $('initialize').focus());
-$('model-select').addEventListener('change', () => {
-  if (busy || !$('model-select').value) return;
-  $('model').value = $('model-select').value;
-  $('model-hint').textContent = '保存后本项目使用所选模型。清空后恢复默认模型。';
-  $('test-model').textContent = $('model').value;
-  dirty = true; notice(''); effective();
-});
 $('diagnose').addEventListener('click', diagnose);
 $('repair').addEventListener('click', repair);
 $('toggle-key').addEventListener('click', () => {
@@ -465,15 +558,9 @@ $('reset').addEventListener('click', async () => {
   } catch (e) { notice(e.message, 'error'); }
   finally { setBusy(false); }
 });
-for (const id of ['model', 'base-url', 'api-key', 'network']) $(id).addEventListener('input', () => {
+for (const id of ['base-url', 'api-key', 'network']) $(id).addEventListener('input', () => {
   dirty = true; if (id === 'api-key') keyMode = 'keep';
-  if (id === 'model') {
-    const value = $('model').value.trim();
-    $('model-hint').textContent = value ? '保存后本项目使用指定模型。清空后恢复默认模型。' : '将使用主机默认模型。';
-    $('test-model').textContent = value || loaded?.default_model || '未设置';
-    const picker = $('model-select');
-    picker.value = Array.from(picker.children).some(option => option.value === value) ? value : '';
-  } else resetModelChoices();
+  resetModelChoices();
   notice(''); effective();
 });
 $('clear-key').addEventListener('click', () => {

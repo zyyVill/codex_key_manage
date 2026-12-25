@@ -14,7 +14,7 @@
   <div class="filters" role="group" aria-label="按位置筛选"><button data-filter="all" class="selected">全部</button><button data-filter="local">本机</button><button data-filter="remote">服务器</button></div>
   <div class="list-title"><span>项目 <b id="project-count">—</b></span><button id="refresh" title="刷新项目列表" aria-label="刷新项目列表">↻</button></div>
   <nav id="projects" aria-label="Codex 项目"><div class="loading">正在读取 Codex 项目…</div></nav>
-  <footer><span class="live small"></span><span id="sync-label">连接本机 Codex 配置</span><span class="version">v1.6.1</span></footer>
+  <footer><span class="live small"></span><span id="sync-label">连接本机 Codex 配置</span><span class="version">v1.6.2</span></footer>
 </aside>
 <main>
   <header><div class="header-copy"><div class="eyebrow">连接设置</div><div class="header-note">按项目管理模型、凭据和链路</div></div><div class="header-tools"><span id="location" class="location">本机配置</span></div></header>
@@ -37,7 +37,20 @@
     <form id="form" autocomplete="off">
       <div class="card">
         <div class="card-head"><span class="card-icon">↗</span><div><h2>API 连接</h2><p id="scope-description">只应用于当前项目，其他项目继续使用自己的配置。</p></div></div>
-        <div class="field"><label for="model">项目模型 <span>可选</span></label><div class="model-controls"><input id="model" type="text" placeholder="留空，使用默认模型" spellcheck="false" autocomplete="off" aria-describedby="model-hint"><button id="model-refresh" type="button" class="secondary" title="从当前中转站读取模型列表">读取模型</button></div><div id="model-picker" class="model-picker" hidden><select id="model-select" aria-label="从中转站选择模型"></select></div><p id="model-hint" class="hint">读取成功后显示模型下拉框，也可以继续手动输入自定义模型。</p></div>
+        <div class="field">
+          <label for="model">项目模型 <span>可选</span></label>
+          <div class="model-controls">
+            <div class="model-combo">
+              <input id="model" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="model-picker" aria-describedby="model-hint" placeholder="留空，使用默认模型" spellcheck="false" autocomplete="off" autocapitalize="off">
+              <button id="model-toggle" type="button" tabindex="-1" aria-label="切换模型列表" aria-controls="model-picker" hidden>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div id="model-picker" role="listbox" aria-label="可选模型" hidden></div>
+            </div>
+            <button id="model-refresh" type="button" class="secondary" title="从当前中转站读取模型列表">读取模型</button>
+          </div>
+          <p id="model-hint" class="hint">读取后可在输入框中搜索，也可以手动输入模型名。</p>
+        </div>
         <div class="field"><label for="base-url">Base URL <span>可选</span></label><input id="base-url" type="url" placeholder="留空，使用默认接口地址" spellcheck="false"><p id="base-hint" class="hint">默认地址会从 Codex 配置中读取。</p></div>
         <div class="field"><label for="api-key">API Key <span>可选</span></label><div class="key-input"><input id="api-key" type="password" placeholder="留空，使用默认 Key" spellcheck="false" autocomplete="new-password"><button id="key-visibility" type="button" aria-label="显示输入的 Key">显示</button></div><div class="key-note"><p id="key-hint" class="hint">Key 不会显示在项目列表中。</p><button id="toggle-key" type="button" class="text-button" hidden>临时使用默认 Key</button><button id="clear-key" type="button" class="text-button" hidden>移除独立 Key</button></div></div>
         <div class="route-row">
