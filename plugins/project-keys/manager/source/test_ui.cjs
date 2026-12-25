@@ -19,7 +19,7 @@ const elements = new Map(); const el = name => { if (!elements.has(name)) elemen
 const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
 for (const m of html.matchAll(/id="([^"]+)"/g)) el(m[1]);
 const base = { loaded: true, exists: true, has_key: false, base_url: '', managed: false, config_hash: '0', default_base_url: 'https://example.test/v1', effective_base_url: 'https://example.test/v1', default_provider: 'custom', enabled: false, model: 'test-model' };
-const state = { first_setup: true, host_initialization: true, projects: [
+const state = { first_setup: true, host_initialization: true, setup_hosts: [], projects: [
   { id: 'project-a', name: 'Project A', remote: false, host_name: '本机', path: '/tmp/a', config: structuredClone(base) },
 ], default: { base_url: 'https://example.test/v1', provider: 'custom' } };
 const requests = [];
@@ -221,6 +221,7 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
   el('clear-key').events.click();
   await el('form').events.submit({ preventDefault() {} });
   assert.equal(requests.at(-1).key_action, 'default');
+  state.setup_hosts.push({ id: 'host-1', name: 'demo', revision: 'v1' });
   state.projects.push({ id: 'remote', name: '远程', host: 'host-1', host_name: 'demo', path: '/tmp/b', remote: true, config: structuredClone(base) });
   await vm.runInContext('refresh()', context);
   await el('projects').children[1].events.click();
@@ -251,9 +252,38 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
   assert.equal(el('init-tunnel-row').hidden, false);
   el('init-tunnel').checked = true;
   await el('init-run').events.click();
-  assert.deepEqual(JSON.parse(JSON.stringify(requests.at(-1))), { action: 'initialize', host_id: 'host-1', network: 'proxy7897' });
+  assert.deepEqual(JSON.parse(JSON.stringify(requests.at(-1))), { action: 'initialize', host_id: 'host-1', host_revision: 'v1', network: 'proxy7897' });
+  assert.equal(el('model').value, 'draft-model');
+  const picker = el('init-host');
+  const beforePoll = requests.length;
+  el('init-tunnel').checked = false;
+  state.setup_hosts.push({ id: 'host-2', name: '备用', revision: 'v2' });
+  await vm.runInContext('refresh()', context);
+  assert.equal(picker.children.length, 3);
+  assert.equal(picker.children[1].textContent, '服务器 · demo（2 个项目）');
+  assert.equal(picker.children[2].textContent, '服务器 · 备用（0 个项目）');
+  assert.equal(picker.value, 'host-1');
+  assert.equal(el('init-tunnel').checked, false);
+  picker.value = 'host-2'; picker.events.change();
+  assert.equal(requests.slice(beforePoll).some(r => r.action !== 'snapshot'), false);
+  await el('init-run').events.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(requests.at(-1))),
+    { action: 'initialize', host_id: 'host-2', host_revision: 'v2' });
+  state.setup_hosts[1].revision = 'v3';
+  await vm.runInContext('refresh()', context);
+  assert.equal(picker.value, '', 'changed SSH target requires explicit reselection');
+  assert.equal(el('init-run').disabled, true);
+  picker.value = 'host-2'; picker.events.change();
+  assert.equal(el('init-run').disabled, false);
+  state.setup_hosts.pop();
+  await vm.runInContext('refresh()', context);
+  assert.equal(picker.value, '', 'removed server cannot fall back to local');
+  const afterRemoval = requests.length;
+  await el('init-run').events.click();
+  assert.equal(requests.length, afterRemoval);
   assert.equal(el('model').value, 'draft-model');
   el('init-host').value = 'local'; el('init-host').events.change();
+  assert.equal(el('init-run').disabled, false);
   assert.equal(el('init-tunnel-row').hidden, true);
   el('init-cancel').events.click();
   assert.equal(el('diagnostic').hidden, true);

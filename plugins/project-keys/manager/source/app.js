@@ -291,7 +291,8 @@ async function refresh(manual = false) {
     const fresh = await rpc({ action: 'snapshot' });
     if (busy) return;
     data = fresh; renderList(); renderAudit();
-    offerSetup();
+    if (setupDialog.open) syncSetupHosts();
+    else offerSetup();
     $('sync-label').textContent = '已同步 · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
     if (!selected && data.projects.length) {
       const local = data.projects.find(p => !p.remote);
@@ -424,6 +425,14 @@ function showSetupState(state) {
 }
 function updateSetupTarget() {
   const host = $('init-host').value;
+  $('init-run').disabled = !host;
+  if (!host) {
+    $('init-tunnel-row').hidden = true;
+    $('init-tunnel').checked = false;
+    $('init-scope').textContent = '原连接已移除或 SSH 设置已更改。请确认新目标后再开始初始化。';
+    showSetupState(null);
+    return;
+  }
   const remote = host !== 'local';
   $('init-tunnel-row').hidden = !remote;
   const saved = setupResults.get(host);
@@ -433,21 +442,42 @@ function updateSetupTarget() {
     : '检查运行环境、Codex 配置和代理端口，按需启动本机网关。';
   showSetupState(saved);
 }
-function openSetup() {
-  if (busy || setupDialog.open) return;
-  $('init-title').textContent = '初始化环境';
+let setupHosts = new Map();
+function syncSetupHosts(opening = false) {
+  const picker = $('init-host');
   const hosts = new Map([['local', { name: '本机 Mac', count: 0 }]]);
+  for (const host of data.setup_hosts || []) {
+    hosts.set(host.id, { name: '服务器 · ' + host.name, count: 0, revision: host.revision });
+  }
   for (const p of data.projects) {
     const id = p.remote ? p.host : 'local';
     if (!id || p.is_default) continue;
-    if (!hosts.has(id)) hosts.set(id, { name: '服务器 · ' + p.host_name, count: 0 });
-    hosts.get(id).count++;
+    // Older backends only provide project-linked connections.
+    if (!data.setup_hosts && !hosts.has(id)) hosts.set(id, { name: '服务器 · ' + p.host_name, count: 0 });
+    if (hosts.has(id)) hosts.get(id).count++;
   }
-  const picker = $('init-host');
+  if (!opening && JSON.stringify([...hosts]) === JSON.stringify([...setupHosts])) return;
+  for (const [id, previous] of setupHosts) {
+    if (!hosts.has(id) || hosts.get(id).revision !== previous.revision) setupResults.delete(id);
+  }
+  const current = opening ? (selected?.remote ? selected.host : 'local') : picker.value;
+  const valid = hosts.has(current) && (opening || setupHosts.get(current)?.revision === hosts.get(current).revision);
+  setupHosts = hosts;
   picker.replaceChildren();
+  if (!valid) {
+    const prompt = hostOption('连接已变更，请重新选择主机', '');
+    prompt.disabled = true;
+    picker.append(prompt);
+  }
   for (const [id, host] of hosts) picker.append(hostOption(host.name + '（' + host.count + ' 个项目）', id));
-  picker.value = selected?.remote && hosts.has(selected.host) ? selected.host : 'local';
-  updateSetupTarget();
+  picker.value = valid ? current : '';
+  // Refreshing counts must not clear the tunnel checkbox or the last result.
+  if (opening || !valid) updateSetupTarget();
+}
+function openSetup() {
+  if (busy || setupDialog.open) return;
+  $('init-title').textContent = '初始化环境';
+  syncSetupHosts(true);
   setupDialog.showModal();
 }
 function closeSetup() {
@@ -456,6 +486,7 @@ function closeSetup() {
 async function initializeEnvironment() {
   if (busy || !setupDialog.open || initializing) return;
   const host = $('init-host').value;
+  if (!host || !setupHosts.has(host)) return;
   const remote = host !== 'local';
   const tunnel = remote && $('init-tunnel').checked;
   const request = { action: 'initialize' };
@@ -466,6 +497,8 @@ async function initializeEnvironment() {
       return;
     }
     request.host_id = host;
+    const revision = setupHosts.get(host).revision;
+    if (revision) request.host_revision = revision;
     if (tunnel) request.network = 'proxy7897';
   }
   initializing = true;
@@ -575,4 +608,4 @@ document.querySelectorAll('[data-filter]').forEach(button => button.addEventList
   filter = button.dataset.filter; document.querySelectorAll('[data-filter]').forEach(b => b.classList.toggle('selected', b === button)); renderList();
 }));
 document.addEventListener('keydown', event => { if (!setupDialog.open && event.metaKey && event.key.toLowerCase() === 'k') { event.preventDefault(); $('search').focus(); } });
-resetModelChoices(); $('initialization-result').hidden = true; refresh(); setInterval(() => { if (!setupDialog.open) refresh(); }, 3000);
+resetModelChoices(); $('initialization-result').hidden = true; refresh(); setInterval(() => refresh(), 3000);

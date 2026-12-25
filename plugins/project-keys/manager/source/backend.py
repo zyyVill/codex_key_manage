@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Codex project discovery + configuration backend. JSON stdin/stdout only."""
 import json
+from collections import Counter
 import hashlib
 import os
 from pathlib import Path
@@ -49,9 +50,64 @@ def state_values():
         return {}
 
 
-def projects():
-    settings = state_values()
-    hosts = {x['hostId']: x for x in settings.get('codex-managed-remote-connections', [])}
+def managed_hosts(settings):
+    """Index saved Codex SSH connections independently of project membership."""
+    hosts = {}
+    entries = settings.get('codex-managed-remote-connections')
+    for host in entries if isinstance(entries, list) else []:
+        host_id = host.get('hostId') if isinstance(host, dict) else None
+        if isinstance(host_id, str) and host_id.strip() and host_id != 'local':
+            hosts[host_id] = host
+    return hosts
+
+
+def ssh_destination(host):
+    address = host.get('hostname') or host.get('alias') or ''
+    user = host.get('user') or host.get('username')
+    if not isinstance(address, str) or not address.strip():
+        return ''
+    if user and '@' not in address:
+        address = f'{user}@{address}'
+    if address.startswith('-') or any(ch.isspace() or ch == '\0' for ch in address):
+        return ''
+    return address
+
+
+def host_name(host):
+    label = host.get('displayName')
+    if isinstance(label, str) and label.strip():
+        return label.strip()
+    return ssh_destination(host) or '未命名连接'
+
+
+def connection_revision(host):
+    fields = [ssh_destination(host), host.get('sshPort'), host.get('identity')]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:24]
+
+
+def setup_connections(hosts):
+    # Only send picker metadata to the UI. Keep identity paths in the backend.
+    names = Counter(host_name(h) for h in hosts.values())
+    result, used = [], set()
+    for host_id, host in hosts.items():
+        name = host_name(host)
+        address = ssh_destination(host)
+        if names[name] > 1 and address:
+            suffix = address + (f":{host['sshPort']}" if host.get('sshPort') else '')
+            if suffix != name:
+                name += ' · ' + suffix
+        label, index = name, 1
+        while label in used:
+            index += 1
+            label = f'{name} · {index}'
+        used.add(label)
+        result.append({'id': host_id, 'name': label, 'revision': connection_revision(host)})
+    return result
+
+
+def projects(settings=None):
+    settings = state_values() if settings is None else settings
+    hosts = managed_hosts(settings)
     order = settings.get('project-order', [])
     result = []
     # Current app-server projects supersede the pre-migration local JSON list.
@@ -78,13 +134,17 @@ def projects():
             roots = p.get('rootPaths', [])
             if roots:
                 result.append({'codex_id': p['id'], 'name': p['name'], 'path': roots[0], 'roots': roots, 'host': 'local', 'host_name': '本机', 'remote': False})
-    for p in settings.get('remote-projects', []):
+    remote = settings.get('remote-projects')
+    for p in remote if isinstance(remote, list) else []:
+        if not isinstance(p, dict) or not isinstance(p.get('hostId'), str) or not p.get('id') \
+                or not isinstance(p.get('remotePath'), str) or not p['remotePath']:
+            continue
         host = hosts.get(p['hostId'])
         if not host:
             continue  # stale projects on deleted hosts are not current projects
         result.append({'codex_id': p['id'], 'name': p.get('label') or Path(p['remotePath']).name,
                        'path': p['remotePath'], 'roots': [p['remotePath']], 'host': p['hostId'],
-                       'host_name': host.get('displayName') or host.get('hostname'), 'remote': True, 'connection': host})
+                       'host_name': host_name(host), 'remote': True, 'connection': host})
     seen = set()
     for p in result:
         p['id'] = identity(p['host'], p['path'])
@@ -153,7 +213,7 @@ def ensure_reverse_tunnel(project):
     if project.get('remote') is not True:
         return {'enabled': False}
     host = project.get('connection') or {}
-    destination = host.get('hostname') or host.get('alias')
+    destination = ssh_destination(host)
     if not destination:
         raise UserError('该主机没有可用的 SSH 地址。')
     try:
@@ -221,13 +281,13 @@ from host_manager import (public_defaults, public_project, apply, diagnose_proje
                           available_models, repair_project, initialize_host, start_service)
 
 
-def all_projects():
-    return projects()
+def all_projects(settings=None):
+    return projects(settings)
 
 
 def remote_call(project, payload):
     host = project['connection']
-    destination = host.get('hostname') or host.get('alias')
+    destination = ssh_destination(host)
     if not destination:
         raise UserError('该主机没有可用的 SSH 地址。')
     remote_project = dict(project)
@@ -279,7 +339,8 @@ def inspect(project):
 
 
 def snapshot():
-    listing = all_projects()
+    discovery = state_values()
+    listing = all_projects(discovery)
     defaults = public_defaults(CODEX, DATA)
     settings = read_settings(DATA)
     active_ids = {p['id'] for p in listing}
@@ -304,6 +365,7 @@ def snapshot():
                 p['config'] = {'loaded': False, 'error': str(e)}
         p.pop('connection', None)
     return {'projects': listing, 'orphaned_projects': orphaned, 'host_initialization': True,
+            'setup_hosts': setup_connections(managed_hosts(discovery)),
             'ssh_notice_seen': (DATA / '.ssh-notice-seen').is_file(),
             'first_setup': not (DATA / 'settings.json').exists(),
             'default': {**defaults, 'base_url': defaults['effective_base_url'],
@@ -323,12 +385,15 @@ def dispatch(request):
         # Resolve a trusted host from Codex, never from the editor draft.
         if 'host_id' in request:
             host_id = request['host_id']
-            match = next((p for p in all_projects() if p['remote'] and p['host'] == host_id), None)
-            if not match or not host_id:
-                raise UserError('该服务器已不在 Codex 项目列表中，请刷新后重试。')
+            connections = managed_hosts(state_values())
+            connection = connections.get(host_id) if isinstance(host_id, str) else None
+            if not connection:
+                raise UserError('该连接已从 Codex 移除，请重新选择主机。')
+            if 'host_revision' in request and request['host_revision'] != connection_revision(connection):
+                raise UserError('该连接的 SSH 设置已更改，请重新选择主机。')
             host = {'id': 'default:' + host_id, 'host': host_id, 'is_default': True,
-                    'name': match['host_name'], 'remote': True, 'path': '',
-                    'connection': match['connection']}
+                    'name': host_name(connection), 'remote': True, 'path': '',
+                    'connection': connection}
             return remote_call(host, {'action': 'initialize',
                                       'network': 'proxy7897' if request.get('network') == 'proxy7897' else 'auto'})
         # Older manager windows may still send a project id.

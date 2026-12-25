@@ -14,7 +14,7 @@
   <div class="filters" role="group" aria-label="按位置筛选"><button data-filter="all" class="selected">全部</button><button data-filter="local">本机</button><button data-filter="remote">服务器</button></div>
   <div class="list-title"><span>项目 <b id="project-count">—</b></span><button id="refresh" title="刷新项目列表" aria-label="刷新项目列表">↻</button></div>
   <nav id="projects" aria-label="Codex 项目"><div class="loading">正在读取 Codex 项目…</div></nav>
-  <footer><span class="live small"></span><span id="sync-label">连接本机 Codex 配置</span><span class="version">v1.6.2</span></footer>
+  <footer><span class="live small"></span><span id="sync-label">连接本机 Codex 配置</span><span class="version">v1.6.3</span></footer>
 </aside>
 <main>
   <header><div class="header-copy"><div class="eyebrow">连接设置</div><div class="header-note">按项目管理模型、凭据和链路</div></div><div class="header-tools"><span id="location" class="location">本机配置</span></div></header>
@@ -74,7 +74,7 @@
     <button type="button" id="init-close" class="init-close" aria-label="关闭弹窗">×</button>
   </div>
   <div class="init-body">
-    <p id="init-description">同一主机只需初始化一次，各项目保留自己的连接设置。</p>
+    <p id="init-description">已列出 Codex 保存的 SSH 连接。没有项目也可以初始化，同一账号下的项目共用网关。</p>
     <label for="init-host">选择主机</label>
     <select id="init-host" autofocus></select>
     <label id="init-tunnel-row" hidden><input type="checkbox" id="init-tunnel">同时建立通往本机代理的 SSH 隧道（7897）</label>

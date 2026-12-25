@@ -15,6 +15,7 @@ class ConfigTests(unittest.TestCase):
     def test_ssh_notice_is_local_and_persistent(self):
         with tempfile.TemporaryDirectory() as temp, \
              patch.object(backend, 'DATA', Path(temp) / 'preferences'), \
+             patch.object(backend, 'state_values', return_value={}), \
              patch.object(backend, 'all_projects', return_value=[]), \
              patch.object(backend, 'public_defaults', return_value={
                  'effective_base_url': '', 'default_provider': '', 'default_source': ''}), \
