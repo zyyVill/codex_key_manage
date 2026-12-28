@@ -237,6 +237,25 @@ def public_project(project, codex, directory, defaults=None, settings=None):
             'config_hash': str(settings.get('version', 0)), 'current_provider': None}
 
 
+def probe_gateway_models(project, settings):
+    """Check the saved route through the gateway without invoking a model."""
+    headers = {'Authorization': 'Bearer ' + settings['token']}
+    path = project.get('path')
+    if path and not project.get('is_default'):
+        headers['X-Codex-Turn-Metadata'] = json.dumps({'workspaces': {str(Path(path).resolve()): {}}})
+    request = Request(f"http://127.0.0.1:{settings['port']}/v1/models", headers=headers)
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=12) as response:
+            if response.status == 200:
+                return True, '网关已成功转发模型列表'
+            return False, f'网关返回 HTTP {response.status}'
+    except HTTPError as exc:
+        exc.close()
+        return False, f'网关返回 HTTP {exc.code}'
+    except (OSError, HTTPException, ValueError, TypeError):
+        return False, '网关转发请求失败或连接中断'
+
+
 def diagnose_project(project, codex, directory, get_key, mac=False):
     """Return safe, stage-level connection diagnostics without exposing credentials."""
     stages = []
@@ -263,20 +282,8 @@ def diagnose_project(project, codex, directory, get_key, mac=False):
     stage('gateway', '项目网关', 'passed' if running else 'failed',
           f'127.0.0.1:{port}' if running else '网关未启动或健康检查失败')
 
-    gateway_ok = False
     if running and settings.get('token'):
-        try:
-            headers = {'Authorization': 'Bearer ' + settings['token']}
-            if not project.get('is_default') and path:
-                headers['X-Codex-Turn-Metadata'] = json.dumps({'workspaces': {str(Path(path).resolve()): {}}})
-            request = Request(f'http://127.0.0.1:{port}/v1/models', headers=headers)
-            with build_opener(ProxyHandler({})).open(request, timeout=12) as response:
-                gateway_ok = response.status == 200
-                detail = '网关已成功转发模型列表' if gateway_ok else f'网关返回 HTTP {response.status}'
-        except HTTPError as exc:
-            detail = f'网关返回 HTTP {exc.code}'
-        except (OSError, ValueError, TypeError):
-            detail = '网关转发请求失败或连接中断'
+        gateway_ok, detail = probe_gateway_models(project, settings)
         stage('gateway_route', '网关实际转发', 'passed' if gateway_ok else 'failed', detail)
     else:
         stage('gateway_route', '网关实际转发', 'failed', '网关未运行或缺少内部认证配置')
@@ -284,13 +291,12 @@ def diagnose_project(project, codex, directory, get_key, mac=False):
     network = record.get('network', 'auto')
     if network == 'proxy7897':
         proxy_port = int(record.get('proxy_port', 7897) or 7897)
-        try:
-            with socket.create_connection(('127.0.0.1', proxy_port), timeout=2):
-                proxy_ok = True
-        except OSError:
-            proxy_ok = False
-        stage('proxy', '代理端口', 'passed' if proxy_ok else 'failed',
-              f'127.0.0.1:{proxy_port} 可连接' if proxy_ok else f'127.0.0.1:{proxy_port} 无法连接')
+        proxy_ok = proxy_listener(proxy_port) == 'open'
+        detail = f'127.0.0.1:{proxy_port} 可连接' if proxy_ok else f'127.0.0.1:{proxy_port} 无法连接'
+        if not proxy_ok and not mac and project.get('proxy_port') not in (None, proxy_port):
+            detail += f"。这台 Mac 的隧道端口为 {project['proxy_port']}。"
+            detail += '可自动修复旧端口。' if proxy_port == 7897 else '请核对共用账号的 Mac 和隧道。'
+        stage('proxy', '代理端口', 'passed' if proxy_ok else 'failed', detail)
     elif network == 'direct':
         stage('proxy', '网络路径', 'passed', '使用直连')
     else:
@@ -536,8 +542,47 @@ def restart_gateway_service(directory, codex, source, mac):
     return bool(is_running(directory))
 
 
+def proxy_listener(port):
+    if not isinstance(port, int) or not 1024 <= port <= 65535:
+        return 'invalid'
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=2):
+            return 'open'
+    except ConnectionRefusedError:
+        return 'refused'
+    except OSError:
+        return 'unavailable'
+
+
+def repair_legacy_port(project, settings, directory, candidate):
+    """Caller verified that the legacy 7897 listener refused the connection."""
+    with (directory / 'settings.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise UserError('另一项设置正在验证，请稍后再试。') from None
+        target = directory / 'settings.json'
+        before = target.read_text()
+        if json.loads(before) != settings:
+            raise UserError('项目配置已更改，请刷新后再修复。')
+        # Other Macs may share this account. Update only the selected project,
+        # never a different Mac's explicitly assigned dynamic port.
+        projects = settings['projects'].copy()
+        pid = project['id']
+        projects[pid] = {**projects[pid], 'proxy_port': candidate}
+        updated = {**settings, 'projects': projects, 'version': int(settings.get('version', 0)) + 1}
+        atomic_write(target, json.dumps(updated, ensure_ascii=False, indent=2))
+        ok = False
+        try:
+            ok, detail = probe_gateway_models(project, updated)
+            return (updated if ok else settings), (ok, detail)
+        finally:
+            if not ok and read_settings(directory) == updated:
+                atomic_write(target, before)
+
+
 def repair_project(project, codex, directory, source, mac=False, force=False,
-                   verify_route=False):
+                   verify_route=False, expected_hash=None):
     """Repair reversible local gateway failures and return safe step results.
 
     This is intentionally narrower than diagnose_project.  It can start or
@@ -562,8 +607,17 @@ def repair_project(project, codex, directory, source, mac=False, force=False,
         return {'ok': False, 'steps': steps, 'service_running': False,
                 'config_hash': str(settings.get('version', 0))}
 
+    if expected_hash is not None and expected_hash != str(settings.get('version', 0)):
+        raise UserError('配置已更改，请刷新后再修复。')
+    record = settings['projects'].get(project.get('id'), {})
+    network = record.get('network', 'auto')
+    candidate = project.get('proxy_port')
+    legacy = (not mac and verify_route and network == 'proxy7897'
+              and record.get('path') == project.get('path') and project.get('path')
+              and record.get('proxy_port', 7897) == 7897
+              and isinstance(candidate, int) and 20000 <= candidate < 40000)
     running = bool(service_version(directory))
-    if running and not force:
+    if running and (not force or legacy):
         step('gateway', '项目网关', 'passed', f"127.0.0.1:{settings['port']} 已运行，无需重启。")
     else:
         detail = '网关未启动，正在启动。' if not running else '按链路诊断结果重启网关。'
@@ -574,48 +628,29 @@ def repair_project(project, codex, directory, source, mac=False, force=False,
             step('gateway', '项目网关', 'failed', detail + '启动或健康检查仍未通过。')
 
     service_running = bool(service_version(directory))
-    record = settings.get('projects', {}).get(project.get('id'), {})
-    network = project.get('network', record.get('network', 'auto'))
+    route_check = None
     if network == 'proxy7897':
-        # The actual proxy/tunnel is owned by backend.py for remote projects.
-        # Verify the endpoint here, but never start or rewire a user's proxy.
-        try:
-            proxy_port = int(project.get('proxy_port') or record.get('proxy_port') or 7897)
-        except (TypeError, ValueError):
-            proxy_port = 0
-        if not 1024 <= proxy_port <= 65535:
+        # Test the port the gateway actually uses, not just the new Mac tunnel.
+        proxy_port = record.get('proxy_port', 7897)
+        state = proxy_listener(proxy_port)
+        if state == 'open':
+            step('proxy', '代理端口', 'passed', f'127.0.0.1:{proxy_port} 可连接。')
+        elif state == 'invalid':
             step('proxy', '代理端口', 'failed', '反向代理端口无效，请重新初始化本机。')
-            proxy_port = None
-        if proxy_port is None:
-            pass
+        elif legacy and service_running and state == 'refused':
+            if proxy_listener(candidate) != 'open':
+                step('proxy', '代理端口', 'failed', f'旧端口和当前隧道 {candidate} 均不可用，配置未变。')
+            else:
+                settings, route_check = repair_legacy_port(project, settings, directory, candidate)
+                if route_check[0]:
+                    step('proxy', '代理端口', 'passed', f'已将本项目的旧端口 7897 更新为 {candidate}。')
+                else:
+                    step('proxy', '代理端口', 'failed', f'隧道 {candidate} 转发验证失败，已恢复原配置。')
         else:
-            try:
-                with socket.create_connection(('127.0.0.1', proxy_port), timeout=2):
-                    step('proxy', '代理端口', 'passed', f'127.0.0.1:{proxy_port} 可连接。')
-            except OSError:
-                step('proxy', '代理端口', 'failed', f'127.0.0.1:{proxy_port} 无法连接，请先启动代理或修复反向隧道。')
+            step('proxy', '代理端口', 'failed', f'127.0.0.1:{proxy_port} 无法连接，请检查该项目使用的隧道。')
 
-    # A healthy process alone is insufficient. When requested by the public
-    # repair action, probe the gateway's cheap
-    # /v1/models route so a repair cannot report success while the local
-    # gateway still cannot reach the configured upstream.
-    route_ok = True
     if verify_route and service_running and settings.get('token'):
-        try:
-            headers = {'Authorization': 'Bearer ' + settings['token']}
-            path = project.get('path', '')
-            if path:
-                headers['X-Codex-Turn-Metadata'] = json.dumps(
-                    {'workspaces': {str(Path(path).resolve()): {}}})
-            request = Request(f"http://127.0.0.1:{settings['port']}/v1/models",
-                              headers=headers)
-            with build_opener(ProxyHandler({})).open(request, timeout=12) as response:
-                route_ok = response.status == 200
-                detail = '网关已成功转发模型列表' if route_ok else f'网关返回 HTTP {response.status}'
-        except HTTPError as exc:
-            detail = f'网关返回 HTTP {exc.code}'
-        except (OSError, ValueError, TypeError):
-            detail = '网关转发请求失败或连接中断'
+        route_ok, detail = route_check or probe_gateway_models(project, settings)
         step('gateway_route', '网关实际转发', 'passed' if route_ok else 'failed', detail)
     elif verify_route:
         step('gateway_route', '网关实际转发', 'failed', '网关未运行或缺少内部认证配置。')

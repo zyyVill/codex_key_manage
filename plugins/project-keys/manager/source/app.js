@@ -596,8 +596,14 @@ async function repair() {
   const id = selected.id;
   setBusy(true); notice('正在修复本地网关、服务器服务和代理链路…');
   try {
-    const result = await rpc({ action: 'repair', id, network: loaded.network || 'auto' });
+    const result = await rpc({ action: 'repair', id, network: loaded.network || 'auto',
+      expected_hash: loaded.config_hash });
     if (selected?.id !== id) return;
+    if (selected.remote && result.ok && result.config_hash && result.config_hash !== loaded.config_hash) {
+      loaded.config_hash = result.config_hash;
+      remoteCache.set(id, loaded);
+      resetModelChoices();
+    }
     const diagnostic = result?.diagnostic || result;
     renderStages(diagnostic?.stages || result?.steps || result?.stages || []);
     $('repair').hidden = !!diagnostic?.ok;

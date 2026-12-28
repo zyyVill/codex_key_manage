@@ -55,10 +55,10 @@ def handle_remote(payload):
         # catalogue refresh. Source deployment remains part of save/reset.
         return available_models(p, codex, data, get_secret, payload, mac=False)
     if payload['action'] == 'repair':
-        # Restart/start only the remote project gateway.  The project record,
-        # credentials, Base URL, model and selected network path stay intact.
+        # Only a verified legacy tunnel repair may update the saved port.
         return repair_project(p, codex, data, data, mac=False,
-                              force=bool(payload.get('force', True)), verify_route=True)
+                              force=bool(payload.get('force', True)), verify_route=True,
+                              expected_hash=payload.get('expected_hash'))
     if payload['action'] == 'initialize':
         # A new server may not have the worker source files yet. Deploy the
         # current, non-secret modules before initialize_host starts a service.

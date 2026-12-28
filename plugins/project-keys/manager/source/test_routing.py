@@ -575,6 +575,66 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(result['ok'])
         self.assertEqual(connect.call_args.args[0], ('127.0.0.1', 28765))
 
+    def legacy_settings(self, **overrides):
+        project = {**self.p, 'network': 'proxy7897', 'has_key': True, **overrides}
+        settings = {'version': 4, 'port': 45678, 'token': 'internal-test-token',
+                    'projects': {self.p['id']: project, 'other': {'proxy_port': 27001}}}
+        core.atomic_write(self.data / 'settings.json', json.dumps(settings))
+        return settings
+
+    def repair_tunnel(self, listeners, status=200, expected='4'):
+        project = {**self.p, 'remote': True, 'proxy_port': 28001}
+        with (patch.object(remote_agent, 'directory', return_value=self.data),
+              patch.object(host_manager, 'service_version', return_value=3),
+              patch.object(host_manager, 'restart_gateway_service') as restart,
+              patch.object(host_manager.socket, 'create_connection', side_effect=listeners),
+              patch.object(host_manager, 'build_opener') as opener):
+            if status == 200:
+                opener.return_value.open.return_value.__enter__.return_value.status = 200
+            else:
+                opener.return_value.open.side_effect = HTTPError('http://localhost', status, '', {}, None)
+            result = remote_agent.handle_remote({'action': 'repair', 'project': project,
+                                                 'expected_hash': expected})
+            opener.return_value.open.assert_called_once()
+            self.assertTrue(opener.return_value.open.call_args.args[0].full_url.endswith('/v1/models'))
+            return result, restart.called
+
+    def test_repair_missing_remote_port_only_after_gateway_probe(self):
+        settings = self.legacy_settings()
+        result, restarted = self.repair_tunnel([ConnectionRefusedError(), MagicMock()])
+        self.assertFalse(restarted)
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['config_hash'], '5')
+        settings['version'] = 5
+        settings['projects'][self.p['id']]['proxy_port'] = 28001
+        self.assertEqual(gateway.read_settings(self.data), settings)
+        self.verify.assert_not_called()
+
+    def test_repair_rolls_back_legacy_port_when_gateway_still_returns_502(self):
+        self.legacy_settings(proxy_port=7897)
+        before = (self.data / 'settings.json').read_bytes()
+        result, _ = self.repair_tunnel([ConnectionRefusedError(), MagicMock()], status=502)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['config_hash'], '4')
+        self.assertIn('502', result['steps'][-1]['detail'])
+        self.assertEqual((self.data / 'settings.json').read_bytes(), before)
+
+    def test_repair_keeps_active_legacy_port_or_other_mac_assignment(self):
+        for saved, listeners, ok in [(7897, [MagicMock()], True),
+                                     (27002, [ConnectionRefusedError()], False),
+                                     (7897, [ConnectionRefusedError(), TimeoutError()], False)]:
+            with self.subTest(saved=saved, ok=ok):
+                settings = self.legacy_settings(proxy_port=saved)
+                result, _ = self.repair_tunnel(listeners)
+                self.assertEqual(result['ok'], ok)
+                self.assertEqual(gateway.read_settings(self.data), settings)
+
+    def test_repair_rejects_stale_editor(self):
+        settings = self.legacy_settings()
+        with self.assertRaisesRegex(core.UserError, '刷新'):
+            self.repair_tunnel([], expected='3')
+        self.assertEqual(gateway.read_settings(self.data), settings)
+
     def test_repair_without_project_configuration_is_safe_failure(self):
         with patch.object(host_manager, 'start_service') as start:
             result = host_manager.repair_project(self.p, self.codex, self.data,

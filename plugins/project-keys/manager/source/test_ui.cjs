@@ -59,7 +59,7 @@ function respond(payload) {
       { id: 'gateway', status: 'passed', label: '项目网关', detail: '已创建并启动' },
     ] };
     if (payload.action === 'diagnose') return { ok: false, stages: [{ id: 'gateway', status: 'failed', label: '项目网关', detail: '网关未响应' }] };
-    if (payload.action === 'repair') return { ok: true, steps: [{ status: 'passed', label: '重启网关', detail: '已完成' }], diagnostic: { ok: true, stages: [{ status: 'passed', label: '项目网关', detail: '已恢复' }] } };
+    if (payload.action === 'repair') return { ok: true, config_hash: '12', steps: [{ status: 'passed', label: '重启网关', detail: '已完成' }], diagnostic: { ok: true, stages: [{ status: 'passed', label: '项目网关', detail: '已恢复' }] } };
     if (payload.action === 'save') {
       p.config = { ...p.config, verified_model: p.config.model, network: payload.network,
         key_paused: payload.key_action === 'pause' || (payload.key_action === 'keep' && p.config.key_paused),
@@ -258,6 +258,12 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
   assert.equal(el('model-toggle').hidden, true);
   assert.doesNotMatch(el('model-hint').textContent, /正在读取/);
   assert.equal(state.projects[1].config.has_key, false);
+  await el('diagnose').events.click();
+  await el('repair').events.click();
+  assert.equal(requests.at(-1).expected_hash, '0');
+  assert.equal(el('api-key').value, 'mock-second');
+  await el('model-refresh').events.click();
+  assert.equal(requests.at(-1).expected_hash, '12');
   sandbox.confirm = () => true;
   await el('projects').children[1].events.click();
   assert.equal(el('api-key').value, '');
