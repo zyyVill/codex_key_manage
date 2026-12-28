@@ -6,7 +6,7 @@
 
 ## 从 GitHub 安装
 
-这是由 zyyVill 维护的 Codex 自建插件市场。需要 macOS 13 或更新版本、支持 `codex plugin` 的 Codex CLI、Git、Python 3.11+ 和 Xcode 命令行工具。启动器优先查找 Codex 自带的 Python，也支持 Homebrew 和系统 PATH。缺少 Swift 时可运行 `xcode-select --install`。
+需要 macOS 13 或更新版本、支持 `codex plugin` 的 Codex CLI、Git、Python 3.11+ 和 Xcode 命令行工具。启动器优先查找 Codex 自带的 Python，也支持 Homebrew 和系统 PATH。缺少 Swift 时可运行 `xcode-select --install`。
 
 ```sh
 codex plugin marketplace add zyyVill/codex_key_manage --ref main
